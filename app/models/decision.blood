@@ -1,7 +1,7 @@
 namespace fangmates
 
 /// Called inside the same immediate write transaction as the visitor check.
-/// SQLite serializes the competing decisions before either checks reciprocity.
+/// SQLite and Hemocortex reserve a writer. PostgreSQL locks the room row.
 priv fn decide(room: i64, actor: i64, target: i64, like: bool) -> bool needs { sql.Db } fails { sql.Error } {
     if actor == target { fail .Usage }
     let existing = sql"SELECT liked FROM decisions

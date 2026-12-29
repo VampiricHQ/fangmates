@@ -46,11 +46,11 @@ test "Hemocortex decisions, character switching and escaped notes" {
     }
 }
 
-priv fn verify_match() needs { sql.Db, http.App, std.r#test.Asserts } fails { sql.Error } {
-    assert !schema_ready()?
-    assert sql.migrate(migrations())? == 2
-    assert sql.migrate(migrations())? == 0
-    assert schema_ready()?
+priv fn verify_match(postgres: bool = false) needs { sql.Db, http.App, std.r#test.Asserts } fails { sql.Error } {
+    assert !schema_ready(postgres)?
+    assert sql.migrate(migrations(postgres))? == 2
+    assert sql.migrate(migrations(postgres))? == 0
+    assert schema_ready(postgres)?
     assert sql"SELECT COUNT(*) FROM members".scalar<i64>()? == 3
     let first = http.call(.Get, "/")
     assert first.status == 200
@@ -115,8 +115,8 @@ test "Hemocortex shared room with two independent sessions and a block" {
     }
 }
 
-priv fn verify_shared() needs { sql.Db, http.App, std.r#test.Asserts } fails { sql.Error } {
-    let _ = sql.migrate(migrations())?
+priv fn verify_shared(postgres: bool = false) needs { sql.Db, http.App, std.r#test.Asserts } fails { sql.Error } {
+    let _ = sql.migrate(migrations(postgres))?
     let first = http.call(.Get, "/")
     let second = http.call(.Get, "/")
     assert first.status == 200 && second.status == 200
@@ -164,8 +164,8 @@ test "Hemocortex rejects unsafe or ambiguous forms without side effects" {
     }
 }
 
-priv fn verify_invalid_forms() needs { sql.Db, http.App, std.r#test.Asserts } fails { sql.Error } {
-    let _ = sql.migrate(migrations())?
+priv fn verify_invalid_forms(postgres: bool = false) needs { sql.Db, http.App, std.r#test.Asserts } fails { sql.Error } {
+    let _ = sql.migrate(migrations(postgres))?
     let first = http.call(.Get, "/")
     let cookie = demo_cookie(first)
     let token = extract(first, "token")

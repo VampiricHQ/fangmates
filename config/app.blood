@@ -3,6 +3,7 @@ namespace fangmates
 priv struct AppConfig {
     host: str = "localhost",
     shared: bool = false,
+    postgres: bool = false,
     environment: vamp_web.Environment = .Test,
     workers: bool = false,
     assets: vamp_server.AssetBundle = vamp_server.AssetBundle.empty(),

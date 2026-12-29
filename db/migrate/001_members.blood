@@ -1,12 +1,13 @@
 namespace fangmates
 
 // Stable public IDs. These are fictional adult characters, never real accounts.
-priv fn members_migration() -> sql.Migration {
+priv fn members_migration(postgres: bool = false) -> sql.Migration {
+    let number = if postgres { "BIGINT" } else { "INTEGER" }
     sql.Migration { version: 1, name: "members", up: "
         CREATE TABLE members (
-            id INTEGER PRIMARY KEY,
+            id $number PRIMARY KEY,
             name TEXT NOT NULL UNIQUE,
-            age INTEGER NOT NULL CHECK (age >= 18),
+            age $number NOT NULL CHECK (age >= 18),
             home TEXT NOT NULL,
             bio TEXT NOT NULL,
             interest TEXT NOT NULL,

@@ -32,8 +32,19 @@ priv fn dating_action(req: http.Request, config: AppConfig, action: str)
             let token = input.form_token ?? return http.Response.status(403)
             sql.tx_write(|mut tx: sql.Tx| -> http.Response {
                 provide { sql.InTx(tx.id()) } {
+                    if config.postgres {
+                        // PostgreSQL's immediate mode is READ COMMITTED. Serialize a
+                        // browser's requests before validating its current token.
+                        let _ = sql"SELECT room_id FROM visitors WHERE handle = $key FOR UPDATE".scalar_opt<i64>()?
+                    }
                     let visitor = lookup(key, now)? ?? return http.Response.status(403)
                     if visitor.token != token || cycle_expired(now)? { return http.Response.status(403) }
+                    if config.postgres {
+                        // Contending visitors must see an earlier decision before
+                        // checking reciprocity or writing to a blocked conversation.
+                        let room = current_room(visitor)
+                        let _ = sql"SELECT id FROM rooms WHERE id = $room FOR UPDATE".scalar<i64>()?
+                    }
                     change(req, visitor, action, config.shared, now)?
                 }
             })?

@@ -30,8 +30,8 @@ test "Hemocortex two directed likes and one stored pair survive reopening" {
 }
 
 priv fn like_on_local_session(cookie: str, csrf: str, target: i64, waiting: std.sync.Channel<bool>,
-        go: std.sync.Channel<bool>) -> bool needs { sql.Db, std.sys.Clock, std.sys.Random } {
-    provide { Application(.{ shared: true }, app_routes(false)) } {
+        go: std.sync.Channel<bool>, postgres: bool = false) -> bool needs { sql.Db, std.sys.Clock, std.sys.Random } {
+    provide { Application(.{ shared: true, postgres }, app_routes(false)) } {
         let _ = waiting.send(true)
         if !(go.recv_timeout(5_000_000_000) is .Ok(true)) { return false }
         for _ in 0..100 {

@@ -4,7 +4,7 @@ A vampire dating demo built in Blood with [Vampiric Web](https://github.com/mapl
 Play both sides of a match, exchange notes and check what a third character can see.
 Every profile is fictional and adult. Use invented details only.
 
-Run the same app with **SQLite**, **embedded Hemocortex** or a **standalone
+Run the same app with **SQLite**, [PostgreSQL](POSTGRES.md), **embedded Hemocortex** or a **standalone
 Hemocortex server** on loopback. This is a reference workflow for the
 [Hemocortex comparison](https://github.com/maplepreneur/hemocortex).
 The other database configurations, live public service and performance results are pending.
