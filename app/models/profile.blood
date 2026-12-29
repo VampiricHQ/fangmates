@@ -16,7 +16,10 @@ priv fn profiles() -> Vec<Profile> needs { sql.Db } fails { sql.Error } {
 }
 
 priv fn discover(room: i64, actor: i64) -> Vec<Profile> needs { sql.Db } fails { sql.Error } {
+    // Shared seats fill in ascending member order. The first two visitors can
+    // review each other immediately, before anyone has reviewed Ren.
+    let order = if room == 0 { sql"p.id ASC" } else { sql"p.id DESC" }
     sql"SELECT p.id, p.name, p.age, p.home, p.bio, p.interest, p.first_date FROM members p
         LEFT JOIN decisions d ON d.target = p.id AND d.room_id = $room AND d.actor = $actor
-        WHERE p.id <> $actor AND d.target IS NULL ORDER BY p.id DESC".query_as<Profile>()?
+        WHERE p.id <> $actor AND d.target IS NULL ORDER BY $order".query_as<Profile>()?
 }

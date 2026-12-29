@@ -41,7 +41,7 @@ priv fn racing_visitor(path: str, room: i64, actor: i64, target: i64,
     let action: Option<bool> = try {
         provide { sql.sqlite.Open(path, .{ busy_ms: 5000 }) } {
             let _ = ready.send(true)
-            let _ = go.recv_timeout(5_000_000_000)
+            if !(go.recv_timeout(5_000_000_000) is .Ok(true)) { return false }
             let _ = cast_like(room, actor, target)?
             true
         }
@@ -75,6 +75,9 @@ test "two independent SQLite connections race, retry and reopen to the same conv
             assert one && two
         }
         provide { sql.sqlite.Open(path, .{}) } {
+            // Inspect the durable result before a retry can mask a lost match.
+            assert sql"SELECT COUNT(*) FROM decisions".scalar<i64>()? == 2
+            assert matched(room, 11, 22)?
             assert cast_like(room, 11, 22)?
             assert cast_like(room, 22, 11)?
             assert sql"SELECT COUNT(*) FROM decisions".scalar<i64>()? == 2
@@ -130,5 +133,89 @@ test "quota and block checks preserve earlier messages and reject later writes" 
         assert (try letters(room, 11, 22)) is .Err(.NotFound)
         assert (try send_letter(room, 11, 22, ticket()?, "Ignored")) is .Err(.NotFound)
         assert sql"SELECT COUNT(*) FROM messages".scalar<i64>()? == 50
+    }
+}
+
+test "A04 a duplicate like cannot report success when both likes lack their match" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let room = arrive("", FIXTURE_TIME)?.room_id
+        assert !cast_like(room, 11, 22)?
+        assert cast_like(room, 22, 11)?
+        // Simulate a bad committed state in this disposable database.
+        assert sql"DELETE FROM matches".exec()? == 1
+        assert (try cast_like(room, 11, 22)) is .Err(.Internal)
+    }
+}
+
+test "A04 the stylesheet enables horizontal swipe previews and visible keyboard focus" {
+    provide { std.sys.SystemFs } {
+        let css = std.sys.Fs.read_text("public/assets/vamp.css")?
+        assert css.contains("scroll-snap-type: x mandatory") && css.contains("overflow-x: auto")
+        assert css.contains("scroll-snap-align: center") && css.contains(".swipe:focus-visible")
+    }
+}
+
+test "A04 swipe panels and keyboard controls submit the same choices and skip reviewed profiles" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        let mira = new_jar()
+        let deck = read_page(mira, "/")
+        assert deck.contains("class=\"swipe\" role=\"region\"") && deck.contains("tabindex=\"0\"")
+        let panels = deck.split("<div class=\"choices\">")
+        assert panels.len() == 2 && deck.contains("Ren<span>, 34</span>")
+        for choice in ["like", "pass"] {
+            let swipe = rendered(panels[0], "/decisions", "choice", choice)
+            let keyboard = rendered(panels[1], "/decisions", "choice", choice)
+            assert swipe.fields == keyboard.fields && swipe.fields.contains("&target=33&")
+        }
+        assert panels[1].contains("aria-label=\"Pass Ren\"") && panels[1].contains("aria-label=\"Like Ren\"")
+        let next = follow(mira, rendered(panels[0], "/decisions", "choice", "pass"))
+        assert read_page(mira, "/matches").contains("No matches yet")
+        let _ = read_page(mira, "/matches/33", 404)
+        assert next.contains("Sol<span>, 29</span>") && !next.contains("name=\"target\" value=\"33\"")
+        let like = rendered(next.split("<div class=\"choices\">")[1], "/decisions", "choice", "like")
+        assert like.fields.contains("&target=22&")
+        assert follow(mira, like).contains("Until the next moon")
+        let _ = read_page(mira, "/matches/22", 404)
+        assert read_page(mira, "/matches").contains("No matches yet")
+        assert sql"SELECT COUNT(*) FROM decisions WHERE actor=11".scalar<i64>()? == 2
+        assert sql"SELECT COUNT(*) FROM matches".scalar<i64>()? == 0
+    }
+}
+
+test "A04 reopen after losing the reciprocal reply before and after commit" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        for committed in [false, true] {
+            let path = temp.join(if committed { "committed.sqlite3" } else { "rolled-back.sqlite3" })?
+            let room = provide { sql.sqlite.Open(path, .{}) } {
+                let _ = sql.migrate(migrations())?
+                let id = arrive("", FIXTURE_TIME)?.room_id
+                assert !cast_like(id, 11, 22)?
+                // Discard the attempt's outcome. Reopen before looking at either table.
+                let _ = try cast_like(id, 22, 11, !committed)
+                id
+            }
+            provide { sql.sqlite.Open(path, .{}) } {
+                assert matched(room, 11, 22)? == committed
+                let expected = if committed { 2i64 } else { 1i64 }
+                assert sql"SELECT COUNT(*) FROM decisions".scalar<i64>()? == expected
+                assert decision_result(room, 11, 22, true)? == .Some(committed)
+                let stored = decision_result(room, 22, 11, true)?
+                if committed { assert stored == .Some(true) } else { assert stored is .None }
+                assert cast_like(room, 22, 11)?
+                assert cast_like(room, 22, 11)?
+            }
+            provide { sql.sqlite.Open(path, .{}) } {
+                assert sql"SELECT COUNT(*) FROM decisions".scalar<i64>()? == 2
+                assert sql"SELECT COUNT(*) FROM matches".scalar<i64>()? == 1
+                assert matched(room, 11, 22)?
+                assert block_match(room, 11, 22)?
+                assert !cast_like(room, 22, 11)?
+                assert !matched(room, 11, 22)?
+            }
+        }
     }
 }

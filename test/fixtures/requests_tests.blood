@@ -81,6 +81,11 @@ priv fn rendered(html: str, path: str, button: str = "", value: str = "", note: 
                 append_field(mut fields, name, note)
             }
         }
+        if tag.after.contains("<select name=\"body\"") {
+            assert !input_found && tag.after.contains("<option>$note</option>")
+            input_found = true
+            append_field(mut fields, "body", note)
+        }
         assert input_found == !note.is_empty()
         if !button.is_empty() { append_field(mut fields, button, value) }
         return Submission { path: attr(head, "action"), fields }

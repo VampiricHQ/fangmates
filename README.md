@@ -86,8 +86,9 @@ FANGMATES_SHARED=1 tmp/fangmates server --database tmp/demo.sqlite3 --port 0 --w
 ```
 
 Open two separate browser profiles and choose **Play with others → Join shared
-playground** in each. The first two seats are Mira and Sol. Complete the likes,
-then use **Refresh** to read preset greetings. The shared room lasts one hour
+playground** in each. The first two seats are Mira and Sol. Shared decks show
+the earliest seats first so Mira and Sol can immediately like each other.
+Use **Refresh** to read preset greetings. The shared room lasts one hour
 from its first join. Seats stay reserved until that reset. Leaving returns each
 visitor to their private story. Omit the flag on restart to disable shared play.
 Keep this on loopback. Public moderation, reporting and automatic updates are
@@ -136,6 +137,27 @@ and keeps two independent cookies. It reopens the file, compares the pages
 with SQL reads and submits reset only in that temporary database. The test
 compares the ordered results across runs and checks that replacing Ren’s ID
 with 34 fails the cast comparison.
+
+## Check simultaneous likes
+
+Run `blood test --engine native --slot hc-a04 -k A04`. The [shared race](test/shared_race_tests.blood)
+opens two SQLite connections before releasing Mira’s and Sol’s rendered Like
+forms together. Both visitors start with a blank history. Exactly one reply
+opens a conversation. The test checks the pair on disk before retrying either
+request, then checks that Mira’s repeated preset note reaches Sol once.
+A third session playing Ren cannot open the thread or post to either member.
+
+The [decision tests](test/matches_tests.blood) simulate a lost reply after
+rollback and after commit. On retry the app checks the stored
+decision and pair under its write lock. A missing decision can be retried.
+Two reciprocal likes with a missing match are an error. A blocked match stays
+closed.
+
+On touch screens a horizontal swipe previews a choice, and tapping its button
+submits the form. Swiping alone saves nothing. The pinned Vampiric browser
+module has no touch-event or form-submission binding. The same Like and Pass
+forms work with Tab and Enter. The native suite verifies both sets of controls
+and the submitted fields. A physical touch gesture still needs a device check.
 
 ## Verify
 

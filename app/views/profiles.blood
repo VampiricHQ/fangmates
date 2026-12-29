@@ -100,7 +100,7 @@ priv fn choice(v: Visitor, p: Profile, like: bool) -> html.Html {
     html"""
         <form method="post" action="/decisions">
           ${token(v)}<input type="hidden" name="target" value="${p.id}">
-          <button class="$style" name="choice" value="$value"><span aria-hidden="true">$icon</span>$label</button>
+          <button type="submit" class="$style" name="choice" value="$value" aria-label="$label ${p.name}"><span aria-hidden="true">$icon</span>$label</button>
         </form>
         """
 }
