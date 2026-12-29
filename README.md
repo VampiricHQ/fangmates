@@ -4,9 +4,10 @@ A vampire dating demo built in Blood with [Vampiric Web](https://github.com/mapl
 Play both sides of a match, exchange notes and check what a third character can see.
 Every profile is fictional and adult. Use invented details only.
 
-This checkout runs independently with **SQLite**. It's a reference workflow for the
+Run the same app with **SQLite**, **embedded Hemocortex** or a **standalone
+Hemocortex server** on loopback. This is a reference workflow for the
 [Hemocortex comparison](https://github.com/maplepreneur/hemocortex).
-The other database configurations, live public service and performance results are still pending.
+The other database configurations, live public service and performance results are pending.
 
 ## Run locally
 
@@ -25,19 +26,46 @@ number. Use the numeric loopback address so the origin matches the server.
 Preparing again is safe. Restarting with the same file preserves unexpired
 sessions in browsers that still have their cookie.
 
-With the Blood toolchain alone, compile and run the same application directly.
+### Try embedded Hemocortex
+
+Use Blood alone to build the app. The `.hcx` suffix selects the embedded
+engine. Both HTTP workers share one database owner. Close the app before
+opening that journal from another process.
 
 ```sh
 mkdir -p tmp
 blood build fangmates.main -o tmp/fangmates
-tmp/fangmates db prepare --database tmp/demo.sqlite3
-tmp/fangmates server --database tmp/demo.sqlite3 --port 0 --workers 2
+tmp/fangmates db prepare --database tmp/demo.hcx
+tmp/fangmates server --database tmp/demo.hcx --port 0 --workers 2
 ```
+
+### Try standalone Hemocortex
+
+Build the pinned Hemocortex server from the Fangmates checkout. Run it in a separate terminal with a fresh file.
+
+```sh
+mkdir -p tmp
+blood build demo_db.main -o tmp/hc_server
+tmp/hc_server tmp/remote.hcx 0
+```
+
+Copy the port from its `READY` line. Back in the Fangmates directory, use the
+binary from the previous step and replace `PORT` with that number. Each
+application worker opens a separate database connection.
+
+```sh
+tmp/fangmates db prepare --database hc://127.0.0.1:PORT
+tmp/fangmates server --database hc://127.0.0.1:PORT --port 0 --workers 2
+```
+
+The application prints its own HTTP port. Open that port in the browser.
+Run both services on the same machine. The database listener is for local
+testing and has no public authentication endpoint.
 
 ## Make a match
 
 1. Start as Mira. Pass on Ren, then like Sol. Use the keyboard buttons or swipe
-   the card on a touch screen and confirm a choice. Matches stays empty.
+   the card on a touch screen and confirm a choice. Your match list stays empty.
 2. Switch to Sol. Pass on Ren and like Mira. The second like opens the conversation.
 3. Send a note, switch to Mira and open **Matches → Sol**. Refresh to read the note.
 4. Switch to Ren. Neither the list nor the direct link `/matches/11` grants access.
@@ -67,10 +95,10 @@ pending.
 
 ## How it works
 
-* [Migration 001](db/migrate/001_members.blood) is the version 1 seed. It fixes
+* [Migration 001](db/migrate/001_members.blood) defines fixture version 1, seed 1. It fixes
   Mira (11), Sol (22) and Ren (33) in that order. There are no initial decisions,
   matches or messages. The [replay test](test/fixtures/cast_tests.blood) uses
-  Unix second 1800000000 and checks two independently prepared files.
+  Unix second 1735689600 and checks two independently prepared files.
 * [Migration 002](db/migrate/002_matching.blood) keys decisions by room, actor
   and target. A match uses one canonical pair with the lower member ID first.
 * [Routes](config/routes.blood) dispatch ordinary HTML forms to the
@@ -97,6 +125,8 @@ vamp test test/journey_tests.blood
 [Request tests](test/journey_tests.blood) exercise redirects, escaped notes,
 isolation, shared participation and stale forms. [Model tests](test/matches_tests.blood)
 race two database connections, reopen the file, replay both requests, test a
-rollback and verify that only the matched pair can exchange notes. Tests own
-their disposable databases. The running service exposes `/up` and `/ready`
-for liveness and schema readiness.
+rollback and verify that only the matched pair can exchange notes.
+[Embedded](test/hc_race_tests.blood) and [standalone](test/standalone_tests.blood)
+tests submit concurrent likes from separate visitors and verify the results
+after reopening the journal. Tests own their disposable databases. The running
+service exposes `/up` and `/ready` for liveness and schema readiness.

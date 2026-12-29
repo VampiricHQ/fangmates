@@ -4,18 +4,17 @@ namespace fangmates
 /// SQLite serializes the competing decisions before either checks reciprocity.
 priv fn decide(room: i64, actor: i64, target: i64, like: bool) -> bool needs { sql.Db } fails { sql.Error } {
     if actor == target { fail .Usage }
-    let value = if like { 1i64 } else { 0i64 }
     let existing = sql"SELECT liked FROM decisions
-        WHERE room_id = $room AND actor = $actor AND target = $target".scalar_opt<i64>()?
+        WHERE room_id = $room AND actor = $actor AND target = $target".scalar_opt<bool>()?
     if existing is .Some(previous) {
-        if previous != value { fail .Usage }
+        if previous != like { fail .Usage }
         return matched(room, actor, target)?
     }
     let _ = sql"INSERT INTO decisions (room_id, actor, target, liked)
-        VALUES ($room, $actor, $target, $value)".exec()?
+        VALUES ($room, $actor, $target, $like)".exec()?
     if !like { return false }
     let reciprocal = sql"SELECT COUNT(*) FROM decisions
-        WHERE room_id = $room AND actor = $target AND target = $actor AND liked = 1".scalar<i64>()?
+        WHERE room_id = $room AND actor = $target AND target = $actor AND liked = TRUE".scalar<i64>()?
     if reciprocal == 0 { return false }
     let (lo, hi) = pair(actor, target)
     let _ = sql"INSERT INTO matches(room_id, lo, hi) VALUES ($room, $lo, $hi)".exec()?

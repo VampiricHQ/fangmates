@@ -1,7 +1,7 @@
 namespace fangmates
 
 // Version 1 uses the literal migration rows. Only the session secrets vary.
-priv const FIXTURE_TIME: i64 = 1800000000
+priv const FIXTURE_TIME: i64 = 1735689600
 
 priv fn cast_matches(cast: [Profile], ids: [i64]) -> bool {
     if cast.len() != ids.len() { return false }

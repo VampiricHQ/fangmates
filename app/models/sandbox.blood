@@ -89,9 +89,9 @@ priv fn play(v: Visitor, now: i64) needs { sql.Db, std.sys.Random } fails { sql.
     if v.playing == 1 { fail .Usage }
     let until = now + PLAY_SECONDS
     let _ = sql"INSERT INTO rooms(id, expires) VALUES (0, $until) ON CONFLICT(id) DO NOTHING".exec()?
-    let seat = v.seat ?? (sql"SELECT id FROM members
-        WHERE id NOT IN (SELECT seat FROM visitors WHERE seat IS NOT NULL)
-        ORDER BY id LIMIT 1".scalar_opt<i64>()? ?? fail sql.Error.Busy)
+    let seat = v.seat ?? (sql"SELECT m.id FROM members m
+        LEFT JOIN visitors v ON m.id = v.seat WHERE v.seat IS NULL
+        ORDER BY m.id LIMIT 1".scalar_opt<i64>()? ?? fail sql.Error.Busy)
     let token = ticket()?
     let _ = sql"UPDATE visitors SET seat = $seat, playing = 1, token = $token
         WHERE room_id = ${v.room_id}".exec()?

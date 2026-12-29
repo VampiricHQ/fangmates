@@ -1,0 +1,88 @@
+namespace fangmates
+
+test "Hemocortex two directed likes and one stored pair survive reopening" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("pair.hcx")?
+        let room = provide { vamp_hemocortex.Open(path) } {
+            let _ = sql.migrate(migrations())?
+            let person = arrive("", FIXTURE_TIME)?
+            let r = person.room_id
+            assert !cast_like(r, 11, 22)?
+            assert (try cast_like(r, 22, 11, true)) is .Err(.Transaction)
+            assert !matched(r, 11, 22)?
+            r
+        }
+        provide { vamp_hemocortex.Open(path) } {
+            assert sql"SELECT COUNT(*) FROM decisions".scalar<i64>()? == 1
+            assert !matched(room, 11, 22)?
+            assert cast_like(room, 22, 11)?
+            assert cast_like(room, 11, 22)?
+            send_letter(room, 11, 22, ticket()?, "Midnight")?
+        }
+        provide { vamp_hemocortex.Open(path) } {
+            assert sql"SELECT COUNT(*) FROM decisions".scalar<i64>()? == 2
+            assert sql"SELECT COUNT(*) FROM matches".scalar<i64>()? == 1
+            assert letters(room, 22, 11)?[0].body == "Midnight"
+        }
+    }
+}
+
+priv fn like_on_local_session(cookie: str, csrf: str, target: i64, waiting: std.sync.Channel<bool>,
+        go: std.sync.Channel<bool>) -> bool needs { sql.Db, std.sys.Clock, std.sys.Random } {
+    provide { Application(.{ shared: true }, app_routes(false)) } {
+        let _ = waiting.send(true)
+        if !(go.recv_timeout(5_000_000_000) is .Ok(true)) { return false }
+        for _ in 0..100 {
+            let response = post("/decisions", cookie, csrf, "target=$target&choice=like")
+            if response.status == 303 { return true }
+            if response.status != 503 { return false }
+            std.time.sleep(std.time.millis(10))
+        }
+        false
+    }
+}
+
+test "Hemocortex action workers can share one embedded journal" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("concurrent.hcx")?
+        provide { vamp_hemocortex.Open(path), Application(.{ shared: true }, app_routes(false)) } {
+            let _ = sql.migrate(migrations())?
+            let start_a = http.call(.Get, "/")
+            let start_b = http.call(.Get, "/")
+            let a = demo_cookie(start_a)
+            let b = demo_cookie(start_b)
+            assert post("/join", a, extract(start_a, "token")).status == 303
+            assert post("/join", b, extract(start_b, "token")).status == 303
+            let ma = extract(page("/", a), "token")
+            let sb = extract(page("/", b), "token")
+            let waiting = std.sync.Channel.new<bool>(2)
+            let go = std.sync.Channel.new<bool>(2)
+            defer waiting.release()
+            defer go.release()
+            scope {
+                let left = fork { like_on_local_session(a, ma, 22, waiting, go) }
+                let right = fork { like_on_local_session(b, sb, 11, waiting, go) }
+                let first = waiting.recv_timeout(5_000_000_000)
+                let second = waiting.recv_timeout(5_000_000_000)
+                let _ = go.send(true)
+                let _ = go.send(true)
+                let one = std.tasks.Task.join_ok(move left)
+                let two = std.tasks.Task.join_ok(move right)
+                assert first is .Ok(true) && second is .Ok(true)
+                assert one && two
+            }
+            assert post("/decisions", a, ma, "target=22&choice=like").status == 303
+            assert post("/decisions", b, sb, "target=11&choice=like").status == 303
+            assert page("/matches/22", a).status == 200
+            assert page("/matches/11", b).status == 200
+        }
+        provide { vamp_hemocortex.Open(path) } {
+            assert sql"SELECT COUNT(*) FROM decisions".scalar<i64>()? == 2
+            assert sql"SELECT COUNT(*) FROM matches".scalar<i64>()? == 1
+        }
+    }
+}
