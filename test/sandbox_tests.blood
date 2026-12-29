@@ -1,0 +1,136 @@
+namespace fangmates
+
+// Keep the two real visitor cookies across database and application reopens.
+// Read labels from the rendered page so a stale or missing header is visible.
+priv struct PrivateVisitors { first: VisitorJar, second: VisitorJar }
+
+priv fn private_page(jar: VisitorJar, path: str, actor: str) -> str needs { http.App, std.r#test.Asserts } {
+    let response = http.call(.Get, path, "Cookie: ${jar.cookie}")
+    vamp_web.assert_status("GET", path, 200, response.status)
+    assert (response.header("Cache-Control") ?? "").contains("no-store")
+    let body = std.bytes.to_str(response.body.as_bytes()) ?? ""
+    assert body.contains("<span>$actor<small>Private sandbox</small></span>")
+    assert !body.contains("Join shared playground")
+    body
+}
+
+priv fn check_original(jar: VisitorJar) needs { http.App, std.r#test.Asserts } {
+    let home = private_page(jar, "/", "Mira")
+    let _ = follow(jar, Submission { path: "/join", fields: rendered(home, "/reset").fields }, 404)
+    assert private_page(jar, "/matches", "Mira").contains("No matches yet")
+    let _ = read_page(jar, "/matches/22", 404)
+}
+
+priv const PRIVATE_NONCE: str = "000000000000000000000000000000000000000000000001"
+
+priv fn exercise_private(jar: VisitorJar, note: str) needs { http.App, std.r#test.Asserts } {
+    let mira = FixtureAction { key: "MiraLike", second: 5, actor: 11, verb: "like", target: 22 }
+    let sol = FixtureAction { key: "SolLike", second: 5, actor: 22, verb: "like", target: 11 }
+    let _ = follow(jar, like_form(jar, mira))
+    let _ = read_page(jar, "/matches/22", 404)
+    let _ = switch_to(jar, 22)
+    let _ = follow(jar, like_form(jar, sol))
+    assert private_page(jar, "/matches/11", "Sol").contains("Send the first note")
+    let _ = switch_to(jar, 11)
+    let chat = private_page(jar, "/matches/22", "Mira")
+    // Force a collision of the public IDs and retry token across rooms.
+    let send = rendered(chat, "/matches/22/messages", "", "", note)
+    let nonce = send.fields.split("&nonce=")[1].split("&")[0]
+    assert nonce.len() == 48
+    send.fields = send.fields.replace("nonce=$nonce", "nonce=$PRIVATE_NONCE")
+    let _ = follow(jar, send)
+    let _ = switch_to(jar, 22)
+}
+
+priv fn check_visible(jar: VisitorJar, note: str, foreign: str) needs { http.App, std.r#test.Asserts } {
+    assert private_page(jar, "/matches", "Sol").contains("href=\"/matches/11\"")
+    let chat = private_page(jar, "/matches/11", "Sol")
+    assert chat.contains(note) && !chat.contains(foreign)
+    let _ = switch_to(jar, 33)
+    assert private_page(jar, "/matches", "Ren").contains("No matches yet")
+    let _ = read_page(jar, "/matches/11", 404)
+    let _ = switch_to(jar, 11)
+    let mirrored = private_page(jar, "/matches/22", "Mira")
+    assert mirrored.contains(note) && !mirrored.contains(foreign)
+    let _ = switch_to(jar, 22)
+}
+
+priv fn check_persisted(jar: VisitorJar, note: str) -> i64 needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    verify_cast()?
+    let handle = jar.cookie.split("=")[1]
+    let room = sql"SELECT room_id FROM visitors WHERE handle=$handle AND actor=22 AND playing=0".scalar<i64>()?
+    assert sql"SELECT COUNT(*) FROM decisions WHERE room_id=$room AND liked=TRUE".scalar<i64>()? == 2
+    assert sql"SELECT COUNT(*) FROM matches WHERE room_id=$room AND lo=11 AND hi=22 AND blocked=0".scalar<i64>()? == 1
+    assert sql"SELECT COUNT(*) FROM messages WHERE room_id=$room".scalar<i64>()? == 1
+    assert sql"SELECT body FROM messages WHERE room_id=$room AND nonce=$PRIVATE_NONCE AND lo=11 AND hi=22 AND author=11".scalar<str>()? == note
+    room
+}
+
+priv fn first_visit() -> PrivateVisitors needs { http.App, std.r#test.Asserts } {
+    let first = new_jar()
+    let second = new_jar()
+    assert first.cookie != second.cookie
+    check_original(first)
+    check_original(second)
+    exercise_private(first, "First lantern")
+    PrivateVisitors { first, second }
+}
+
+priv fn check_reload(visits: PrivateVisitors) needs { http.App, std.r#test.Asserts } {
+    check_visible(visits.first, "First lantern", "Second lantern")
+    check_original(visits.second)
+    // A valid submission from the changed session cannot be replayed by its neighbour.
+    let chat = read_page(visits.first, "/matches/11")
+    let _ = follow(visits.second, rendered(chat, "/matches/11/messages", "", "", "Unwanted note"), 403)
+    check_original(visits.second)
+    exercise_private(visits.second, "Second lantern")
+}
+
+priv fn check_both(visits: PrivateVisitors) needs { http.App, sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    check_visible(visits.first, "First lantern", "Second lantern")
+    check_visible(visits.second, "Second lantern", "First lantern")
+    let a = check_persisted(visits.first, "First lantern")?
+    let b = check_persisted(visits.second, "Second lantern")?
+    assert a > 0 && b > 0 && a != b
+}
+
+test "D01 a returning guest sees the current seat and can restore a different private character" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let (jar, stale) = provide { Application(.{ shared: true }, app_routes(false)) } {
+            let visitor = new_jar()
+            let sol = switch_to(visitor, 22)
+            let joined = follow(visitor, rendered(sol, "/join"))
+            (visitor, rendered(joined, "/decisions", "choice", "like"))
+        }
+        provide { Application(.{}, app_routes(false)) } {
+            let closed = read_page(jar, "/")
+            assert closed.contains("Shared play is off") && closed.contains("Shared playground · Mira")
+            let _ = follow(jar, stale, 403)
+            let _ = follow(jar, rendered(closed, "/leave"))
+            let _ = private_page(jar, "/", "Sol")
+            assert_empty_room()?
+        }
+    }
+}
+
+test "D01 private visitors write independently to the same IDs across two reopens" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        std.sys.Clock.TestControl.advance(std.time.Duration { ns: EPOCH * 1_000_000_000 })
+        for name in ["private.sqlite3", "private.hcx"] {
+            let path = dir.join(name)?
+            assert database_action(.Prepare, path)?.applied == migrations().len()
+            if name.ends_with(".hcx") {
+                let visits = provide { vamp_hemocortex.Open(path), Application(.{}, app_routes(false)) } { first_visit() }
+                provide { vamp_hemocortex.Open(path), Application(.{}, app_routes(false)) } { check_reload(visits) }
+                provide { vamp_hemocortex.Open(path), Application(.{}, app_routes(false)) } { check_both(visits)? }
+            } else {
+                let visits = provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } { first_visit() }
+                provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } { check_reload(visits) }
+                provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } { check_both(visits)? }
+            }
+        }
+    }
+}

@@ -80,7 +80,14 @@ room to that session. Private stories last 24 hours. Expired records are reclaim
 when visits renew or a new visitor arrives. The database accepts up to 512 sessions
 and 50 notes per match. Each private note is limited to 400 UTF-8 bytes.
 
-### Try two visitors
+Open the same conversation link in a second browser profile before making
+a match there. The link returns 404. Now match Mira and Sol independently and
+write a different note. Each visitor sees only their own conversation. The
+[sandbox test](test/sandbox_tests.blood) repeats this with the same message
+retry token in both rooms and checks the rows after reopening SQLite and
+embedded Hemocortex twice.
+
+### Local shared exercise
 
 For a local, supervised exercise, start the compiled server with shared play enabled.
 

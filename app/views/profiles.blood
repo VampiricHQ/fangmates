@@ -15,10 +15,12 @@ priv fn token(v: Visitor) -> html.Html {
         """
 }
 
-priv fn leave_page(v: Visitor) -> html.Html {
+priv fn leave_page(v: Visitor, cast: [Profile]) -> html.Html {
     html"""
-        <main><h1>Shared play is off</h1>
-          <form method="post" action="/leave">${token(v)}<button>Return to private mode</button></form>
+        <main>
+          <p>Shared playground · ${name_for(cast, current_member(v))}</p>
+          <h1>Shared play is off</h1>
+          <form method="post" action="/leave">${token(v)}<button type="submit">Return to private mode</button></form>
         </main>
         """
 }

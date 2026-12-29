@@ -104,10 +104,10 @@ priv fn change(req: http.Request, v: Visitor, action: str, shared: bool, now: i6
 
 priv fn show_page(v: Visitor, action: str, req: http.Request, shared: bool)
     -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error } {
-    if !shared && v.playing == 1 {
-        return http.Response.html(200, leave_page(v))
-    }
     let cast = profiles()?
+    if !shared && v.playing == 1 {
+        return http.Response.html(200, leave_page(v, cast))
+    }
     let friends = partners(current_room(v), current_member(v))?
     let content = if action == "conversation" {
         let target = std.num.parse_i64(req.param(0) ?? "") ?? fail sql.Error.NotFound
