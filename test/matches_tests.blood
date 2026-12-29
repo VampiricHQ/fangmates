@@ -1,0 +1,134 @@
+namespace fangmates
+
+test "a fresh private visit gets a real discovery page and a strict cookie" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.sys.Random.Live, Application(.{}, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        let start = http.call(.Get, "/")
+        assert start.status == 200
+        assert (start.header("Set-Cookie") ?? "").contains("SameSite=Strict")
+        assert (std.bytes.to_str(start.body.as_bytes()) ?? "").contains("Fangmates")
+    }
+}
+
+priv fn cast_like(room: i64, actor: i64, target: i64, abort: bool = false)
+    -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        provide { sql.InTx(tx.id()) } {
+            let paired = decide(room, actor, target, true)?
+            if abort { fail sql.Error.Transaction }
+            paired
+        }
+    })?
+}
+
+test "rolling back a reciprocal like discards its match too" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let room = arrive("", 1)?.room_id
+        assert !cast_like(room, 11, 22)?
+        assert (try cast_like(room, 22, 11, true)) is .Err(.Transaction)
+        assert sql"SELECT COUNT(*) FROM decisions".scalar<i64>()? == 1
+        assert !matched(room, 11, 22)?
+        assert cast_like(room, 22, 11)?
+        assert cast_like(room, 11, 22)?
+        assert sql"SELECT COUNT(*) FROM matches".scalar<i64>()? == 1
+    }
+}
+
+priv fn racing_visitor(path: str, room: i64, actor: i64, target: i64,
+        ready: std.sync.Channel<bool>, go: std.sync.Channel<bool>)
+    -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let action: Option<bool> = try {
+        provide { sql.sqlite.Open(path, .{ busy_ms: 5000 }) } {
+            let _ = ready.send(true)
+            let _ = go.recv_timeout(5_000_000_000)
+            let _ = cast_like(room, actor, target)?
+            true
+        }
+    }
+    action ?? false
+}
+
+test "two independent SQLite connections race, retry and reopen to the same conversation" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let path = temp.join("match.sqlite3")?
+        let room = provide { sql.sqlite.Open(path, .{}) } {
+            let _ = sql.migrate(migrations())?
+            arrive("", 100)?.room_id
+        }
+        let ready = std.sync.Channel.new<bool>(2)
+        let go = std.sync.Channel.new<bool>(2)
+        defer ready.release()
+        defer go.release()
+        scope {
+            let left = fork { racing_visitor(path, room, 11, 22, ready, go) }
+            let right = fork { racing_visitor(path, room, 22, 11, ready, go) }
+            let a = ready.recv_timeout(5_000_000_000)
+            let b = ready.recv_timeout(5_000_000_000)
+            let _ = go.send(true)
+            let _ = go.send(true)
+            let one = std.tasks.Task.join_ok(move left)
+            let two = std.tasks.Task.join_ok(move right)
+            assert a is .Ok(true) && b is .Ok(true)
+            assert one && two
+        }
+        provide { sql.sqlite.Open(path, .{}) } {
+            assert cast_like(room, 11, 22)?
+            assert cast_like(room, 22, 11)?
+            assert sql"SELECT COUNT(*) FROM decisions".scalar<i64>()? == 2
+            assert sql"SELECT COUNT(*) FROM matches".scalar<i64>()? == 1
+            let nonce = ticket()?
+            send_letter(room, 11, 22, nonce, "Moonrise")?
+            send_letter(room, 11, 22, nonce, "Moonrise")?
+        }
+        provide { sql.sqlite.Open(path, .{}) } {
+            let notes = letters(room, 22, 11)?
+            assert notes.len() == 1 && notes[0].body == "Moonrise"
+            assert (try letters(room, 33, 11)) is .Err(.NotFound)
+            assert (try send_letter(room, 33, 11, ticket()?, "Hi")) is .Err(.NotFound)
+        }
+    }
+}
+
+test "expiry ends the shared room before discarding private history" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let person = arrive("", 10)?
+        assert !cast_like(person.room_id, 11, 22)?
+        play(person, 10)?
+        let shared = arrive(person.handle, 20)?
+        assert current_room(shared) == 0
+        assert !cast_like(0, 11, 33)?
+        let back = arrive(person.handle, 10 + PLAY_SECONDS)?
+        assert current_room(back) == person.room_id && back.token != shared.token
+        assert sql"SELECT COUNT(*) FROM decisions".scalar<i64>()? == 1
+        let fresh = arrive(person.handle, 10 + SESSION_SECONDS)?
+        assert fresh.handle != person.handle
+        assert sql"SELECT COUNT(*) FROM decisions".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM visitors".scalar<i64>()? == 1
+    }
+}
+
+test "quota and block checks preserve earlier messages and reject later writes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let room = arrive("", FIXTURE_TIME)?.room_id
+        assert !cast_like(room, 11, 22)?
+        assert cast_like(room, 22, 11)?
+        let nonce = ticket()?
+        send_letter(room, 11, 22, nonce, "Moonrise")?
+        for _ in 1..50 { send_letter(room, 11, 22, ticket()?, "A note")? }
+        send_letter(room, 11, 22, nonce, "Moonrise")?
+        assert (try send_letter(room, 11, 22, nonce, "Edited")) is .Err(.Usage)
+        assert (try send_letter(room, 22, 11, ticket()?, "One more")) is .Err(.Usage)
+        assert letters(room, 22, 11)?.len() == 50
+        assert block_match(room, 22, 11)?
+        assert partners(room, 11)?.is_empty()
+        assert partners(room, 22)?.is_empty()
+        assert (try letters(room, 11, 22)) is .Err(.NotFound)
+        assert (try send_letter(room, 11, 22, ticket()?, "Ignored")) is .Err(.NotFound)
+        assert sql"SELECT COUNT(*) FROM messages".scalar<i64>()? == 50
+    }
+}

@@ -1,0 +1,115 @@
+namespace fangmates
+
+priv fn session_key(cookies: str) -> str {
+    let found = ""
+    for crumb in cookies.split(";") {
+        let entry = crumb.trim().split_once("=") ?? continue
+        if entry.before != "fangmates" { continue }
+        if !found.is_empty() || entry.after.len() != 48 { return "" }
+        found = entry.after.clone()
+    }
+    found
+}
+
+priv fn redirect(path: str) -> http.Response {
+    http.Response.empty(303).with_header("Location", path)
+}
+
+priv fn form_fields(req: http.Request, expected: [str]) -> Vec<str> fails { sql.Error } {
+    let body = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? fail sql.Error.Usage
+    let pairs = http.parse_query_pairs(body) ?? fail sql.Error.Usage
+    vamp_web.checked_fields(pairs, expected) ?? fail sql.Error.Usage
+}
+
+priv fn dating_action(req: http.Request, config: AppConfig, action: str)
+    -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random } {
+    let input = vamp_server.session_input(req, config.host, false) ?? return http.Response.status(403)
+    let key = session_key(input.cookie)
+    let now = std.time.wall_ns() / 1_000_000_000
+    let response = try {
+        if req.method() == .Post {
+            if input.origin != .Some(input.site.clone()) { return http.Response.status(403) }
+            let token = input.form_token ?? return http.Response.status(403)
+            sql.tx_write(|mut tx: sql.Tx| -> http.Response {
+                provide { sql.InTx(tx.id()) } {
+                    let visitor = lookup(key, now)? ?? return http.Response.status(403)
+                    if visitor.token != token || cycle_expired(now)? { return http.Response.status(403) }
+                    change(req, visitor, action, config.shared, now)?
+                }
+            })?
+        } else {
+            let session = arrive(key, now)?
+            let result = sql.tx(|mut tx: sql.Tx| -> http.Response {
+                provide { sql.InTx(tx.id()) } {
+                    let visitor = lookup(session.handle, now)? ?? fail sql.Error.NotFound
+                    show_page(visitor, action, req, config.shared)?
+                }
+            })?
+            if session.handle == key { move result } else {
+                result.with_header("Set-Cookie", "fangmates=${session.handle}; Path=/; HttpOnly; SameSite=Strict; Max-Age=$SESSION_SECONDS")
+            }
+        }
+    } catch {
+        sql.Error.Busy => http.Response.text(503, "No space right now. Refresh or return to your private sandbox.").with_header("Retry-After", "2"),
+        sql.Error.Usage => http.Response.text(422, "This choice is unavailable. Go back and refresh the page."),
+        sql.Error.NotFound => http.Response.status(404),
+        err => database_failure(err),
+    }
+    response.with_header("Cache-Control", "no-store")
+        .with_header("X-Frame-Options", "DENY")
+        .with_header("Referrer-Policy", "no-referrer")
+}
+
+priv fn change(req: http.Request, v: Visitor, action: str, shared: bool, now: i64)
+    -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    if !shared && v.playing == 1 && action != "leave" { return http.Response.status(403) }
+    if action == "decide" {
+        let fields = form_fields(req, ["token", "target", "choice"])?
+        let other = std.num.parse_i64(fields[1]) ?? fail sql.Error.Usage
+        if other != 11 && other != 22 && other != 33 { fail .NotFound }
+        let like = match fields[2] { "like" => true, "pass" => false, _ => fail sql.Error.Usage }
+        if decide(current_room(v), current_member(v), other, like)? { return redirect("/matches/$other") }
+        return redirect("/")
+    }
+    if action == "actor" {
+        let fields = form_fields(req, ["token", "actor"])?
+        change_actor(v, std.num.parse_i64(fields[1]) ?? fail sql.Error.Usage)?
+        return redirect("/")
+    }
+    if action == "send" || action == "block" { return change_chat(req, v, action)? }
+    let _ = form_fields(req, ["token"])?
+    match action {
+        "reset" => reset_private(v)?,
+        "join" => {
+            if !shared { return http.Response.status(404) }
+            play(v, now)?
+        },
+        "leave" => leave(v)?,
+        _ => return http.Response.status(404),
+    }
+    redirect("/")
+}
+
+priv fn show_page(v: Visitor, action: str, req: http.Request, shared: bool)
+    -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    if !shared && v.playing == 1 {
+        return http.Response.html(200, leave_page(v))
+    }
+    let cast = profiles()?
+    let friends = partners(current_room(v), current_member(v))?
+    let content = if action == "conversation" {
+        let target = std.num.parse_i64(req.param(0) ?? "") ?? fail sql.Error.NotFound
+        let messages = letters(current_room(v), current_member(v), target)?
+        chat_view(v, target, cast, messages, ticket()?)
+    } else if action == "matches" {
+        matches_view(friends)
+    } else {
+        discover_view(v, discover(current_room(v), current_member(v))?)
+    }
+    http.Response.html(200, layout(v, cast, friends.len(), content, action, shared))
+}
+
+priv fn database_failure(reason: sql.Error) -> http.Response {
+    if reason == .Connection || reason == .Timeout { return http.Response.status(503) }
+    http.Response.status(500)
+}

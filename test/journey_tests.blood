@@ -1,0 +1,119 @@
+namespace fangmates
+
+priv fn text_of(r: http.Response) -> str { std.bytes.to_str(r.body.as_bytes()) ?? "" }
+
+priv fn extract(r: http.Response, name: str) -> str {
+    let field = text_of(r).split_once("name=\"$name\" value=\"") ?? return ""
+    let value = field.after.split_once("\"") ?? return ""
+    value.before.clone()
+}
+
+priv fn demo_cookie(r: http.Response) -> str {
+    let cookie = r.header("Set-Cookie") ?? return ""
+    (cookie.split_once(";") ?? return "").before.clone()
+}
+
+priv fn page(path: str, cookie: str) -> http.Response needs { http.App } {
+    http.call(.Get, path, "Cookie: $cookie")
+}
+
+priv fn post(path: str, cookie: str, token: str, body: str = "") -> http.Response needs { http.App } {
+    let rest = if body.is_empty() { "" } else { "&$body" }
+    http.call(.Post, path,
+        "Origin: http://localhost\r\nCookie: $cookie\r\nContent-Type: application/x-www-form-urlencoded",
+        "token=$token$rest")
+}
+
+test "repeat decisions, switch actors and reload an escaped note in the same match" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        assert sql.migrate(migrations())? == 2
+        assert sql.migrate(migrations())? == 0
+        assert sql"SELECT COUNT(*) FROM members".scalar<i64>()? == 3
+        let first = http.call(.Get, "/")
+        let cookie = demo_cookie(first)
+        let mira = extract(first, "token")
+        assert mira.len() == 48
+        assert extract(first, "target") == "33"
+        assert post("/decisions", cookie, mira, "target=33&choice=pass").status == 303
+        assert extract(page("/", cookie), "target") == "22"
+        for _ in 0..2 {
+            let liked = post("/decisions", cookie, mira, "target=22&choice=like")
+            assert liked.status == 303
+            assert liked.header("Location") == .Some("/")
+        }
+        assert page("/matches/22", cookie).status == 404
+        assert post("/actor", cookie, mira, "actor=22").status == 303
+        let sol = extract(page("/", cookie), "token")
+        assert post("/decisions", cookie, mira, "target=11&choice=like").status == 403
+        let matched = post("/decisions", cookie, sol, "target=11&choice=like")
+        assert matched.header("Location") == .Some("/matches/11")
+        assert sql"SELECT COUNT(*) FROM matches WHERE lo = 11 AND hi = 22".scalar<i64>()? == 1
+        let notes = page("/matches/11", cookie)
+        assert notes.status == 200
+        let nonce = extract(notes, "nonce")
+        assert nonce.len() == 48
+        for _ in 0..2 {
+            assert post("/matches/11/messages", cookie, sol, "nonce=$nonce&body=Hi+%3CMira%3E").status == 303
+        }
+        assert sql"SELECT COUNT(*) FROM messages".scalar<i64>()? == 1
+        assert post("/actor", cookie, sol, "actor=11").status == 303
+        let received = page("/matches/22", cookie)
+        assert text_of(received).contains("Hi &lt;Mira&gt;")
+        assert post("/actor", cookie, extract(received, "token"), "actor=33").status == 303
+        let ren = extract(page("/", cookie), "token")
+        assert page("/matches/11", cookie).status == 404
+        assert post("/matches/11/messages", cookie, ren, "nonce=$nonce&body=Hi").status == 404
+        assert post("/reset", cookie, ren).status == 303
+        assert sql"SELECT COUNT(*) FROM decisions".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM messages".scalar<i64>()? == 0
+    }
+}
+
+test "two private sandboxes enter a shared room with different characters and return independently" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory,
+              Application(.{ shared: true }, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        let first = http.call(.Get, "/")
+        let second = http.call(.Get, "/")
+        let a = demo_cookie(first)
+        let b = demo_cookie(second)
+        assert a != b
+        assert post("/join", a, extract(second, "token")).status == 403
+        assert post("/decisions", a, extract(first, "token"), "target=33&choice=pass").status == 303
+        assert extract(page("/", b), "target") == "33"
+        assert post("/join", a, extract(first, "token")).status == 303
+        assert post("/join", b, extract(second, "token")).status == 303
+        let ma = extract(page("/", a), "token")
+        let sb = extract(page("/", b), "token")
+        assert post("/actor", a, ma, "actor=33").status == 422
+        assert post("/decisions", a, ma, "target=22&choice=like").status == 303
+        assert post("/decisions", b, sb, "target=11&choice=like").status == 303
+        assert page("/matches/22", a).status == 200
+        let n = extract(page("/matches/11", b), "nonce")
+        assert post("/matches/11/messages", b, sb, "nonce=$n&body=unapproved").status == 422
+        assert post("/matches/11/messages", b, sb, "nonce=$n&body=Midnight+coffee%3F").status == 303
+        assert text_of(page("/matches/22", a)).contains("Midnight coffee?")
+        assert post("/leave", a, ma).status == 303
+        assert page("/matches/22", a).status == 404
+        assert extract(page("/", a), "target") == "22"
+        assert post("/reset", a, extract(page("/", a), "token")).status == 303
+        assert page("/matches/11", b).status == 200
+        assert post("/matches/11/block", b, sb).status == 303
+        assert page("/matches/11", b).status == 404
+    }
+}
+
+test "unsafe or ambiguous submissions have no side effects" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        let first = http.call(.Get, "/")
+        let cookie = demo_cookie(first)
+        let token = extract(first, "token")
+        assert http.call(.Post, "/decisions", "Cookie: $cookie", "token=$token").status == 403
+        assert post("/join", cookie, token).status == 404
+        assert post("/decisions", cookie, token, "target=11&choice=like").status == 422
+        assert post("/decisions", cookie, token, "target=99&choice=like").status == 404
+        assert post("/decisions", cookie, token, "target=33&target=22&choice=like").status == 422
+        assert sql"SELECT COUNT(*) FROM decisions".scalar<i64>()? == 0
+    }
+}

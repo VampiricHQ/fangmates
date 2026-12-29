@@ -1,0 +1,22 @@
+namespace fangmates
+
+priv fn pair(actor: i64, target: i64) -> (i64, i64) {
+    if actor < target { (actor, target) } else { (target, actor) }
+}
+
+priv fn partners(room: i64, actor: i64) -> Vec<Profile> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT p.id, p.name, p.age, p.home, p.bio, p.interest, p.first_date FROM members p
+        INNER JOIN matches m ON (m.lo = p.id OR m.hi = p.id)
+        WHERE m.room_id = $room AND (m.lo = $actor OR m.hi = $actor)
+          AND p.id <> $actor AND m.blocked = 0 ORDER BY p.id".query_as<Profile>()?
+}
+
+priv fn matched(room: i64, actor: i64, target: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let (lo, hi) = pair(actor, target)
+    sql"SELECT COUNT(*) FROM matches WHERE room_id = $room AND lo = $lo AND hi = $hi AND blocked = 0".scalar<i64>()? == 1
+}
+
+priv fn block_match(room: i64, actor: i64, target: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let (lo, hi) = pair(actor, target)
+    sql"UPDATE matches SET blocked = 1 WHERE room_id = $room AND lo = $lo AND hi = $hi AND blocked = 0".exec()? == 1
+}

@@ -1,0 +1,20 @@
+namespace fangmates
+
+// Stable public IDs. These are fictional adult characters, never real accounts.
+priv fn members_migration() -> sql.Migration {
+    sql.Migration { version: 1, name: "members", up: "
+        CREATE TABLE members (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            age INTEGER NOT NULL CHECK (age >= 18),
+            home TEXT NOT NULL,
+            bio TEXT NOT NULL,
+            interest TEXT NOT NULL,
+            first_date TEXT NOT NULL
+        );
+        INSERT INTO members VALUES
+            (11, 'Mira', 31, 'Old Montréal', 'Night photographer with a soft spot for thunderstorms and very old houses.', 'Film photography', 'A walk through the fog with a disposable camera.'),
+            (22, 'Sol', 29, 'Mile End', 'I restore old organs and make very good coffee. My cat has the final say.', 'Pipe organs', 'A midnight set at the jazz club, then bagels.'),
+            (33, 'Ren', 34, 'Little Italy', 'Botanist by moonlight. Ask me why my night garden only blooms once a year.', 'Rare orchids', 'Watching the moonflowers open on my rooftop.')
+    " }
+}

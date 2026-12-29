@@ -1,0 +1,138 @@
+namespace fangmates
+
+priv fn face(id: i64) -> str { if id == 11 { "mira" } else if id == 22 { "sol" } else { "ren" } }
+
+priv fn name_for(cast: [Profile], id: i64) -> str {
+    for p in cast {
+        if p.id == id { return p.name.clone() }
+    }
+    "Guest"
+}
+
+priv fn token(v: Visitor) -> html.Html {
+    html"""
+        <input type="hidden" name="token" value="${v.token}">
+        """
+}
+
+priv fn leave_page(v: Visitor) -> html.Html {
+    html"""
+        <main><h1>Shared play is off</h1>
+          <form method="post" action="/leave">${token(v)}<button>Return to private mode</button></form>
+        </main>
+        """
+}
+
+priv fn cast_controls(v: Visitor, cast: [Profile], shared: bool) -> html.Html {
+    let hidden = token(v)
+    if v.playing == 1 {
+        return html"""
+            <h2>Shared playground</h2>
+            <p>You are playing as <strong>${name_for(cast, current_member(v))}</strong>. Other visitors can match and exchange preset notes with you. The room resets one hour after opening.</p>
+            <form method="post" action="/leave">$hidden<button class="secondary">Return to private mode</button></form>
+            """
+    }
+    let buttons: Vec<html.Html> = []
+    for p in cast {
+        let active = if p.id == v.actor { "person selected" } else { "person" }
+        let label = if p.id == v.actor { "Playing" } else { "Switch" }
+        buttons.push(html"""
+            <button class="$active" name="actor" value="${p.id}">
+              ${portrait(p.id)}<span>${p.name}</span><small>$label</small>
+            </button>
+            """)
+    }
+    let public_form = if shared {
+        html"""
+            <details><summary>Play with others</summary>
+              <p>Join a one-hour room as an assigned character. Visitors can see your matches with them and exchange preset notes. Your private story stays here.</p>
+              <form method="post" action="/join">$hidden<button class="secondary">Join shared playground</button></form>
+            </details>
+            """
+    } else { html"" }
+    html"""
+        <h2>Switch character</h2>
+        <form class="cast" method="post" action="/actor">$hidden${html.Html.concat(buttons)}</form>
+        <p>Try both sides of a match. Like Sol as Mira, then switch to Sol and like Mira back.</p>
+        $public_form
+        <details>
+          <summary>Reset private demo</summary>
+          <p>This clears your choices and notes for all three characters. Your sandbox expires after 24 hours.</p>
+          <form method="post" action="/reset">$hidden<button class="secondary">Clear &amp; restart</button></form>
+        </details>
+        """
+}
+
+priv fn layout(v: Visitor, cast: [Profile], count: u64, content: html.Html, action: str, shared: bool) -> html.Html {
+    let mode = if v.playing == 1 { "Shared playground" } else { "Private sandbox" }
+    let discover_nav = if action == "discover" { "current" } else { "inactive" }
+    let matches_nav = if action == "discover" { "inactive" } else { "current" }
+    html"""
+        <!doctype html>
+        <html lang="en"><head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>Fangmates · Dating after dark</title>
+          <link rel="stylesheet" href="/assets/vamp.css">
+        </head>
+        <body>
+          <header>
+            <a class="wordmark" href="/"><span>♥</span> Fangmates</a>
+            <nav aria-label="Explore"><a href="/" class="$discover_nav">Discover</a>
+              <a href="/matches" class="$matches_nav">Matches <b>$count</b></a>
+            </nav>
+            <a class="account" href="#cast">${portrait(current_member(v))}<span>${name_for(cast, current_member(v))}<small>$mode</small></span></a>
+          </header>
+          <main>
+            <section class="stage">$content</section>
+            <aside id="cast"><div class="kicker"><i></i>$mode</div>${cast_controls(v, cast, shared)}</aside>
+          </main>
+          <footer>Fangmates <span>✦</span> A Vampiric demo with fictional adults. Use invented details only.</footer>
+        </body></html>
+        """
+}
+
+priv fn choice(v: Visitor, p: Profile, like: bool) -> html.Html {
+    let style = if like { "choose like" } else { "choose pass" }
+    let label = if like { "Like" } else { "Pass" }
+    let value = if like { "like" } else { "pass" }
+    let icon = if like { "♥" } else { "×" }
+    html"""
+        <form method="post" action="/decisions">
+          ${token(v)}<input type="hidden" name="target" value="${p.id}">
+          <button class="$style" name="choice" value="$value"><span aria-hidden="true">$icon</span>$label</button>
+        </form>
+        """
+}
+
+priv fn discover_view(v: Visitor, deck: [Profile]) -> html.Html {
+    if deck.is_empty() {
+        return html"""
+            <section class="blank"><div class="star">✦</div>
+            <h1>Until the next moon</h1>
+            <p>You've met everyone tonight. Check your matches or switch characters to see the other side.</p>
+            <a class="secondary" href="/matches">View matches</a></section>
+            """
+    }
+    let p = deck[0]
+    let count = if deck.len() == 1 { "Last profile" } else { "2 profiles left" }
+    html"""
+        <div class="title"><h1>Discover</h1><small>$count</small></div>
+        <div class="swipe" role="region" aria-label="Swipe to reveal a choice or use the buttons below" tabindex="0">
+          <div class="side no"><p>Pass on ${p.name}?</p>${choice(v, p, false)}</div>
+          <article class="card">
+            ${portrait(p.id)}
+            <div class="about">
+              <div class="kicker">✦ &nbsp; ${p.home}</div>
+              <h2>${p.name}<span>, ${p.age}</span></h2>
+              <p>${p.bio}</p>
+              <span class="tag">${p.interest}</span>
+              <div class="prompt"><strong>My perfect first date</strong><p>${p.first_date}</p></div>
+            </div>
+          </article>
+          <div class="side yes"><p>Like ${p.name}?</p>${choice(v, p, true)}</div>
+        </div>
+        <div class="choices">${choice(v, p, false)}${choice(v, p, true)}</div>
+        <p class="hint">Swipe to preview a choice, then tap to confirm.</p>
+        """
+}

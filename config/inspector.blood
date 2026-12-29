@@ -1,0 +1,5 @@
+namespace fangmates.inspector
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    fangmates.dispatch_metadata(std.os.args())?
+}

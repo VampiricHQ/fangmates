@@ -1,0 +1,49 @@
+namespace fangmates
+
+priv fn matching_migration() -> sql.Migration {
+    sql.Migration { version: 2, name: "matching", up: "
+        CREATE TABLE rooms (
+            id INTEGER PRIMARY KEY,
+            expires INTEGER NOT NULL
+        );
+        CREATE TABLE visitors (
+            room_id INTEGER PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+            handle TEXT NOT NULL UNIQUE,
+            token TEXT NOT NULL,
+            actor INTEGER NOT NULL REFERENCES members(id),
+            seat INTEGER UNIQUE REFERENCES members(id),
+            playing INTEGER NOT NULL DEFAULT 0,
+            CHECK (playing = 0 OR seat IS NOT NULL)
+        );
+        CREATE TABLE decisions (
+            room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+            actor INTEGER NOT NULL REFERENCES members(id),
+            target INTEGER NOT NULL REFERENCES members(id),
+            liked INTEGER NOT NULL CHECK (liked IN (0, 1)),
+            PRIMARY KEY (room_id, actor, target),
+            CHECK (actor <> target)
+        );
+        CREATE TABLE matches (
+            room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+            lo INTEGER NOT NULL REFERENCES members(id),
+            hi INTEGER NOT NULL REFERENCES members(id),
+            blocked INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (room_id, lo, hi),
+            CHECK (lo < hi)
+        );
+        CREATE TABLE messages (
+            id INTEGER PRIMARY KEY,
+            room_id INTEGER NOT NULL,
+            lo INTEGER NOT NULL,
+            hi INTEGER NOT NULL,
+            author INTEGER NOT NULL,
+            nonce TEXT NOT NULL,
+            body TEXT NOT NULL,
+            UNIQUE (room_id, author, nonce),
+            FOREIGN KEY (room_id, lo, hi) REFERENCES matches(room_id, lo, hi) ON DELETE CASCADE,
+            CHECK (author = lo OR author = hi)
+        );
+        CREATE INDEX message_order ON messages(room_id, lo, hi, id);
+        CREATE INDEX expiry ON rooms(expires)
+    " }
+}

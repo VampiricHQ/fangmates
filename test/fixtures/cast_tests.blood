@@ -1,0 +1,38 @@
+namespace fangmates
+
+// Version 1 uses the literal migration rows. Only the session secrets vary.
+priv const FIXTURE_TIME: i64 = 1800000000
+
+priv fn cast_matches(cast: [Profile], ids: [i64]) -> bool {
+    if cast.len() != ids.len() { return false }
+    for i in 0..ids.len() {
+        if cast[i].id != ids[i] || cast[i].age < 18 { return false }
+    }
+    true
+}
+
+test "fixture v1 restores the same adult cast and profile order on a new file" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        for file in ["first.sqlite3", "replay.sqlite3"] {
+            let path = temp.join(file)?
+            provide { sql.sqlite.Open(path, .{}) } {
+                assert sql.migrate(migrations())? == 2
+                assert sql.migrate(migrations())? == 0
+            }
+            provide { sql.sqlite.Open(path, .{}) } {
+                let cast = profiles()?
+                assert cast_matches(cast, [11, 22, 33])
+                assert !cast_matches(cast, [11, 22, 34])
+                assert cast[0].name == "Mira" && cast[1].name == "Sol" && cast[2].name == "Ren"
+                let visitor = arrive("", FIXTURE_TIME)?
+                assert visitor.actor == 11
+                assert cast_matches(discover(visitor.room_id, visitor.actor)?, [33, 22])
+                assert sql"SELECT COUNT(*) FROM decisions".scalar<i64>()? == 0
+                assert sql"SELECT COUNT(*) FROM matches".scalar<i64>()? == 0
+                assert sql"SELECT COUNT(*) FROM messages".scalar<i64>()? == 0
+            }
+        }
+    }
+}

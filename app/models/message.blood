@@ -1,0 +1,32 @@
+namespace fangmates
+
+@derive(sql.Row)
+priv struct Letter {
+    author: i64,
+    body: str,
+}
+
+priv fn letters(room: i64, actor: i64, target: i64) -> Vec<Letter> needs { sql.Db } fails { sql.Error } {
+    if !matched(room, actor, target)? { fail .NotFound }
+    let (lo, hi) = pair(actor, target)
+    sql"SELECT author, body FROM messages
+        WHERE room_id = $room AND lo = $lo AND hi = $hi ORDER BY id".query_as<Letter>()?
+}
+
+priv fn send_letter(room: i64, actor: i64, target: i64, nonce: str, body: str)
+    needs { sql.Db } fails { sql.Error } {
+    if !matched(room, actor, target)? { fail .NotFound }
+    if body.trim().is_empty() || body.len() > 400 || nonce.len() != 48 { fail .Usage }
+    let (lo, hi) = pair(actor, target)
+    let previous = sql"SELECT body FROM messages
+        WHERE room_id = $room AND author = $actor AND nonce = $nonce AND lo = $lo AND hi = $hi".scalar_opt<str>()?
+    if previous is .Some(sent) {
+        if sent != body { fail .Usage }
+        return
+    }
+    if sql"SELECT COUNT(*) FROM messages WHERE room_id = $room AND lo = $lo AND hi = $hi".scalar<i64>()? >= 50 {
+        fail .Usage
+    }
+    let _ = sql"INSERT INTO messages(room_id, lo, hi, author, nonce, body)
+        VALUES ($room, $lo, $hi, $actor, $nonce, $body)".exec()?
+}

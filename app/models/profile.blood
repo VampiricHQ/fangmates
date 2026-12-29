@@ -1,0 +1,23 @@
+namespace fangmates
+
+@derive(sql.Row)
+priv struct Profile {
+    id: i64,
+    name: str,
+    age: i64,
+    home: str,
+    bio: str,
+    interest: str,
+    first_date: str,
+}
+
+priv fn profiles() -> Vec<Profile> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, age, home, bio, interest, first_date FROM members ORDER BY id".query_as<Profile>()?
+}
+
+priv fn discover(room: i64, actor: i64) -> Vec<Profile> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, age, home, bio, interest, first_date FROM members
+        WHERE id <> $actor AND id NOT IN (
+            SELECT target FROM decisions WHERE room_id = $room AND actor = $actor
+        ) ORDER BY id DESC".query_as<Profile>()?
+}

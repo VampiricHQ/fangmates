@@ -1,0 +1,5 @@
+namespace fangmates
+
+/// Version 1 ships the fixed cast in migration 001. Preparing twice must leave
+/// every visitor's progress untouched, and seeding never overwrites decisions.
+priv fn seed_app() -> Vec<sql.Query> { [] }
