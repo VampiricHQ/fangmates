@@ -89,7 +89,7 @@ priv fn dispatch_jobs(args: [str]) -> u8
         std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Signals } fails { std.sys.IoError } {
     if args.len() != 5 || !vamp_web.job_name(args[3]) { return task_error(2, "usage")? }
     let operation = args[1]
-    if args[2].starts_with("pg:") || vamp_hemocortex.selected(args[2]) { return task_error(2, "jobs_require_sqlite")? }
+    if args[2].starts_with("mysql:") || args[2].starts_with("pg:") || vamp_hemocortex.selected(args[2]) { return task_error(2, "jobs_require_sqlite")? }
     let path = args[2]
     let queue = args[3]
     if !std.sys.Fs.exists(path)? { return task_error(1, "prepare")? }

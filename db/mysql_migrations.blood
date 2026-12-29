@@ -1,0 +1,104 @@
+namespace fangmates
+
+// MySQL 8.4 canonical definitions. Each version has exactly one implicit-commit statement.
+priv fn mysql_book() -> sql.Migration {
+    sql.Migration { version: 0, name: "mysql_history", up: "CREATE TABLE `mysql_history` (
+  `version` bigint NOT NULL,
+  `name` varchar(40) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `checksum` char(64) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  PRIMARY KEY (`version`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" }
+}
+
+priv fn mysql_steps() -> Vec<sql.Migration> {
+    [
+        sql.Migration { version: 1, name: "members", up: "CREATE TABLE `members` (
+  `id` bigint NOT NULL,
+  `name` varchar(64) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `age` bigint NOT NULL,
+  `home` varchar(200) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `bio` varchar(500) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `interest` varchar(200) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `first_date` varchar(500) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `name` (`name`),
+  CONSTRAINT `adult` CHECK ((`age` >= 18))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 2, name: "rooms", up: "CREATE TABLE `rooms` (
+  `id` bigint NOT NULL,
+  `expires` bigint NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `expiry` (`expires`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 3, name: "visitors", up: "CREATE TABLE `visitors` (
+  `room_id` bigint NOT NULL,
+  `handle` varchar(48) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `token` varchar(48) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `actor` bigint NOT NULL,
+  `seat` bigint DEFAULT NULL,
+  `playing` bigint NOT NULL DEFAULT '0',
+  PRIMARY KEY (`room_id`),
+  UNIQUE KEY `handle` (`handle`),
+  UNIQUE KEY `seat` (`seat`),
+  KEY `visitor_actor` (`actor`),
+  CONSTRAINT `visitor_actor` FOREIGN KEY (`actor`) REFERENCES `members` (`id`),
+  CONSTRAINT `visitor_room` FOREIGN KEY (`room_id`) REFERENCES `rooms` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `visitor_seat` FOREIGN KEY (`seat`) REFERENCES `members` (`id`),
+  CONSTRAINT `seated` CHECK (((`playing` = 0) or (`seat` is not null)))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 4, name: "decisions", up: "CREATE TABLE `decisions` (
+  `room_id` bigint NOT NULL,
+  `actor` bigint NOT NULL,
+  `target` bigint NOT NULL,
+  `liked` tinyint NOT NULL,
+  PRIMARY KEY (`room_id`,`actor`,`target`),
+  KEY `decision_actor` (`actor`),
+  KEY `decision_target` (`target`),
+  CONSTRAINT `decision_actor` FOREIGN KEY (`actor`) REFERENCES `members` (`id`),
+  CONSTRAINT `decision_room` FOREIGN KEY (`room_id`) REFERENCES `rooms` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `decision_target` FOREIGN KEY (`target`) REFERENCES `members` (`id`),
+  CONSTRAINT `boolean_choice` CHECK ((`liked` in (0,1))),
+  CONSTRAINT `not_self` CHECK ((`actor` <> `target`))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 5, name: "matches", up: "CREATE TABLE `matches` (
+  `room_id` bigint NOT NULL,
+  `lo` bigint NOT NULL,
+  `hi` bigint NOT NULL,
+  `blocked` bigint NOT NULL DEFAULT '0',
+  PRIMARY KEY (`room_id`,`lo`,`hi`),
+  KEY `match_hi` (`hi`),
+  KEY `match_lo` (`lo`),
+  CONSTRAINT `match_hi` FOREIGN KEY (`hi`) REFERENCES `members` (`id`),
+  CONSTRAINT `match_lo` FOREIGN KEY (`lo`) REFERENCES `members` (`id`),
+  CONSTRAINT `match_room` FOREIGN KEY (`room_id`) REFERENCES `rooms` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `ordered_match` CHECK ((`lo` < `hi`))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 6, name: "messages", up: "CREATE TABLE `messages` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `room_id` bigint NOT NULL,
+  `lo` bigint NOT NULL,
+  `hi` bigint NOT NULL,
+  `author` bigint NOT NULL,
+  `nonce` varchar(48) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `body` varchar(400) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `send_once` (`room_id`,`author`,`nonce`),
+  KEY `message_order` (`room_id`,`lo`,`hi`,`id`),
+  CONSTRAINT `paired` FOREIGN KEY (`room_id`, `lo`, `hi`) REFERENCES `matches` (`room_id`, `lo`, `hi`) ON DELETE CASCADE,
+  CONSTRAINT `participant` CHECK (((`author` = `lo`) or (`author` = `hi`)))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+    ]
+}
+
+priv fn mysql_seed() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO members VALUES
+            (11, 'Mira', 31, 'Old Montréal', 'Night photographer with a soft spot for thunderstorms and very old houses.', 'Film photography', 'A walk through the fog with a disposable camera.'),
+            (22, 'Sol', 29, 'Mile End', 'I restore old organs and make very good coffee. My cat has the final say.', 'Pipe organs', 'A midnight set at the jazz club, then bagels.'),
+            (33, 'Ren', 34, 'Little Italy', 'Botanist by moonlight. Ask me why my night garden only blooms once a year.', 'Rare orchids', 'Watching the moonflowers open on my rooftop.')
+        ON DUPLICATE KEY UPDATE id=members.id".exec()?
+    if !mysql_cast_ready()? { fail .Constraint }
+}
+
+priv fn mysql_cast_ready() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM members WHERE ((id=11 AND name='Mira') OR (id=22 AND name='Sol') OR (id=33 AND name='Ren'))".scalar<i64>()? == 3
+}

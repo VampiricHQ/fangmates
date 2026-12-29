@@ -9,6 +9,9 @@ Hemocortex server** on loopback. This is a reference workflow for the
 [Hemocortex comparison](https://github.com/maplepreneur/hemocortex).
 The other database configurations, live public service and performance results are pending.
 
+[MySQL 8.4](MYSQL.md) is available through the optional comparison executable.
+It also supports the existing database modes. The standard app keeps SQLite as its default.
+
 ## Run locally
 
 Install Blood 0.0.24 and Vampiric CLI 0.0.1. The full-stack starter's framework

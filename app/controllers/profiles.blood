@@ -32,6 +32,7 @@ priv fn dating_action(req: http.Request, config: AppConfig, action: str)
             let token = input.form_token ?? return http.Response.status(403)
             sql.tx_write(|mut tx: sql.Tx| -> http.Response {
                 provide { sql.InTx(tx.id()) } {
+                    mysql_writer()?
                     if config.postgres {
                         // PostgreSQL's immediate mode is READ COMMITTED. Serialize a
                         // browser's requests before validating its current token.
