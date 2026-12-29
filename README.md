@@ -112,6 +112,31 @@ pending.
   The [stylesheet](public/assets/vamp.css) includes touch scrolling and keyboard
   focus indicators. The demo needs no scripts or third-party assets.
 
+## Reproduce fixture 1
+
+The [A01 test](test/a01_tests.blood) runs seed 1 twice with a UTC clock starting
+at Unix second `1735689600`. The fictional adults have stable public IDs.
+Mira is 31 (ID 11), Sol is 29 (ID 22) and Ren is 34 (ID 33).
+
+There are no initial decisions, matches or messages. The private browser
+passes Ren in each deck to reach the intended card. At +5 seconds it submits
+`MiraLike` and `SolLike` in one valid serial order and retries both forms.
+Mira submits `Send` at +6 seconds with `Hi <Mira>` and resends the same nonce.
+At +7 seconds Ren attempts `Intrude` with a current form token and receives
+404. The reopened file contains one match and one message. This form replay
+is separate from the concurrent like tests.
+
+```sh
+blood test --engine native --slot hc-a01 test/a01_tests.blood
+```
+
+Each run prepares a new temporary SQLite file twice. The [Blood client](test/fixtures/requests_tests.blood)
+uses the in-process HTTP handler, reads the rendered forms, follows redirects
+and keeps two independent cookies. It reopens the file, compares the pages
+with SQL reads and submits reset only in that temporary database. The test
+compares the ordered results across runs and checks that replacing Ren’s ID
+with 34 fails the cast comparison.
+
 ## Verify
 
 ```sh

@@ -1,0 +1,143 @@
+namespace fangmates
+
+// F03 fixture version 1, seed 1. Public IDs and the clock are stable. Session
+// secrets come from the app, and are never persisted in the expected results.
+priv const EPOCH: i64 = 1735689600
+
+@derive(sql.Row)
+priv struct CastRow { id: i64, name: str }
+
+priv fn same_cast(rows: [CastRow], ids: [i64]) -> bool {
+    if rows.len() != 3 || ids.len() != 3 { return false }
+    for i in 0..3 {
+        if rows[i].id != ids[i] { return false }
+    }
+    rows[0].name == "Mira" && rows[1].name == "Sol" && rows[2].name == "Ren"
+}
+
+priv fn verify_cast() needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    let members = sql"SELECT id,name FROM members ORDER BY id".query_as<CastRow>()?
+    assert same_cast(members, [11, 22, 33])
+    assert !same_cast(members, [11, 22, 34])
+}
+
+priv fn prepare_fixture(path: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.r#test.Asserts } fails { sql.Error } {
+    assert database_action(.Prepare, path)?.applied == migrations().len()
+    assert database_action(.Prepare, path)?.applied == 0
+    provide { sql.sqlite.Open(path, .{}) } { verify_cast()? }
+}
+
+test "A01 preparing a new SQLite file twice leaves exactly the three known members" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("prepared.sqlite3")?
+        prepare_fixture(path)?
+        provide { sql.sqlite.Open(path, .{}) } { verify_cast()? }
+    }
+}
+
+priv fn switch_to(jar: VisitorJar, id: i64) -> str needs { http.App, std.r#test.Asserts } {
+    follow(jar, rendered(read_page(jar, "/"), "/actor", "actor", "$id"))
+}
+
+priv fn like_form(jar: VisitorJar, row: FixtureAction) -> Submission needs { http.App, std.r#test.Asserts } {
+    // Both decks put Ren first. Passing Ren navigates to the intended card.
+    let pass = rendered(read_page(jar, "/"), "/decisions", "choice", "pass")
+    assert pass.fields.contains("&target=33&")
+    let form = rendered(follow(jar, pass), "/decisions", "choice", row.verb)
+    assert form.fields.contains("&target=${row.target}&")
+    form
+}
+
+priv fn assert_empty_room() needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    assert sql"SELECT COUNT(*) FROM decisions".scalar<i64>()? == 0
+    assert sql"SELECT COUNT(*) FROM matches".scalar<i64>()? == 0
+    assert sql"SELECT COUNT(*) FROM messages".scalar<i64>()? == 0
+}
+
+priv fn drive_fixture(jar: VisitorJar, other: VisitorJar)
+    needs { http.App, sql.Db, std.sys.Clock, std.sys.Clock.TestControl, std.r#test.Asserts } fails { sql.Error } {
+    let mira = FixtureAction { key: "MiraLike", second: 5, actor: 11, verb: "like", target: 22 }
+    let sol = FixtureAction { key: "SolLike", second: 5, actor: 22, verb: "like", target: 11 }
+    let send = FixtureAction { key: "Send", second: 6, actor: 11, verb: "messages", target: 22, payload: "Hi <Mira>" }
+    let intrude = FixtureAction { key: "Intrude", second: 7, actor: 33, verb: "messages", target: 22, payload: "Hi <Mira>" }
+    assert_empty_room()?
+    begin_action(mira)
+    let first = like_form(jar, mira)
+    let _ = follow(jar, first)
+    let _ = follow(jar, first)
+    assert sql"SELECT COUNT(*) FROM decisions WHERE liked=1".scalar<i64>()? == 1
+    assert sql"SELECT COUNT(*) FROM matches".scalar<i64>()? == 0
+    let _ = read_page(jar, "/matches/22", 404)
+    begin_action(sol)
+    let _ = switch_to(jar, sol.actor)
+    let second = like_form(jar, sol)
+    for _ in 0..2 { assert follow(jar, second).contains("Send the first note") }
+    let _ = switch_to(jar, send.actor)
+    let conversation = read_page(jar, "/matches/22")
+    assert conversation.contains("Send the first note")
+    begin_action(send)
+    let message = rendered(conversation, "/matches/${send.target}/${send.verb}", "", "", send.payload)
+    for _ in 0..2 {
+        let notes = follow(jar, message)
+        assert notes.split("Hi &lt;Mira&gt;").len() == 2
+    }
+    let _ = switch_to(jar, sol.actor)
+    assert read_page(jar, "/matches/11").split("Hi &lt;Mira&gt;").len() == 2
+    let _ = read_page(other, "/matches/22", 404)
+    begin_action(intrude)
+    let ren = switch_to(jar, intrude.actor)
+    let _ = read_page(jar, "/matches/22", 404)
+    // No compose form is visible. Try the genuine submission with Ren's own
+    // current token so membership, rather than an expired token, must reject it.
+    let proof = rendered(ren, "/reset").fields
+    let suffix = message.fields.split("&nonce=")[1]
+    let forged = Submission { path: "/matches/${intrude.target}/${intrude.verb}", fields: "$proof&nonce=$suffix" }
+    let _ = follow(jar, forged, 404)
+    let _ = switch_to(jar, mira.actor)
+}
+
+priv fn observe_restart(jar: VisitorJar) -> str
+    needs { http.App, sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    verify_cast()?
+    let cast = profiles()?
+    assert cast[0].age == 31 && cast[1].age == 29 && cast[2].age == 34
+    assert sql"SELECT COUNT(*) FROM decisions WHERE liked=1".scalar<i64>()? == 2
+    assert sql"SELECT COUNT(*) FROM decisions WHERE liked=1 AND ((actor=11 AND target=22) OR (actor=22 AND target=11))".scalar<i64>()? == 2
+    assert sql"SELECT COUNT(*) FROM matches WHERE lo=11 AND hi=22 AND blocked=0".scalar<i64>()? == 1
+    assert sql"SELECT COUNT(*) FROM messages".scalar<i64>()? == 1
+    let body = sql"SELECT body FROM messages WHERE id=1 AND lo=11 AND hi=22 AND author=11".scalar<str>()?
+    assert body == "Hi <Mira>"
+    assert read_page(jar, "/matches/22").split("Hi &lt;Mira&gt;").len() == 2
+    let _ = follow(jar, rendered(read_page(jar, "/"), "/reset"))
+    assert_empty_room()?
+    "${cast[0].id}/${cast[1].id}/${cast[2].id}/$body"
+}
+
+test "A01 version 1 seed 1 repeats the same ordered observations after restart and reset" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let runs: Vec<str> = []
+        for name in ["first.sqlite3", "replay.sqlite3"] {
+            let path = dir.join(name)?
+            provide { std.sys.Clock.Test } {
+                std.sys.Clock.TestControl.advance(std.time.Duration { ns: EPOCH * 1_000_000_000 })
+                prepare_fixture(path)?
+                let jar = provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+                    let first = new_jar()
+                    let second = new_jar()
+                    assert first.cookie != second.cookie
+                    drive_fixture(first, second)?
+                    first
+                }
+                provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+                    runs.push(observe_restart(jar)?)
+                }
+            }
+        }
+        assert runs.len() == 2 && runs[0] == runs[1]
+    }
+}
