@@ -15,11 +15,12 @@ priv fn token(v: Visitor) -> html.Html {
         """
 }
 
-priv fn leave_page(v: Visitor, cast: [Profile]) -> html.Html {
+priv fn leave_page(v: Visitor, cast: [Profile], cycle: DemoCycle) -> html.Html {
     html"""
         <main>
           <p>Shared playground · ${name_for(cast, current_member(v))}</p>
           <h1>Shared play is off</h1>
+          ${cycle_caption(cycle)}
           <form method="post" action="/leave">${token(v)}<button type="submit">Return to private mode</button></form>
         </main>
         """
@@ -30,7 +31,7 @@ priv fn cast_controls(v: Visitor, cast: [Profile], shared: bool) -> html.Html {
     if v.playing == 1 {
         return html"""
             <h2>Shared playground</h2>
-            <p>You are playing as <strong>${name_for(cast, current_member(v))}</strong>. Other visitors can match and exchange preset notes with you. The room resets one hour after opening.</p>
+            <p>You are playing as <strong>${name_for(cast, current_member(v))}</strong>. Other visitors can match and exchange preset notes with you. The room resets on its own schedule.</p>
             <form method="post" action="/leave">$hidden<button class="secondary">Return to private mode</button></form>
             """
     }
@@ -59,13 +60,13 @@ priv fn cast_controls(v: Visitor, cast: [Profile], shared: bool) -> html.Html {
         $public_form
         <details>
           <summary>Reset private demo</summary>
-          <p>This clears your choices and notes for all three characters. Your sandbox expires after 24 hours.</p>
+          <p>This clears your choices and notes for all three characters. The next scheduled reset stays the same.</p>
           <form method="post" action="/reset">$hidden<button class="secondary">Clear &amp; restart</button></form>
         </details>
         """
 }
 
-priv fn layout(v: Visitor, cast: [Profile], count: u64, content: html.Html, action: str, shared: bool) -> html.Html {
+priv fn layout(v: Visitor, cast: [Profile], count: u64, content: html.Html, action: str, shared: bool, cycle: DemoCycle) -> html.Html {
     let mode = if v.playing == 1 { "Shared playground" } else { "Private sandbox" }
     let discover_nav = if action == "discover" { "current" } else { "inactive" }
     let matches_nav = if action == "discover" { "inactive" } else { "current" }
@@ -87,7 +88,7 @@ priv fn layout(v: Visitor, cast: [Profile], count: u64, content: html.Html, acti
           </header>
           <main>
             <section class="stage">$content</section>
-            <aside id="cast"><div class="kicker"><i></i>$mode</div>${cast_controls(v, cast, shared)}</aside>
+            <aside id="cast"><div class="kicker"><i></i>$mode</div>${cycle_caption(cycle)}${cast_controls(v, cast, shared)}</aside>
           </main>
           <footer>Fangmates <span>✦</span> A Vampiric demo with fictional adults. Use invented details only.</footer>
         </body></html>

@@ -57,8 +57,39 @@ the reporting character's ID. A report contains at most 1,400 bytes of text.
 Each object has one case, including after dismissal. Each visitor may have
 12 pending cases and each room can hold 256 total cases. Hidden objects
 continue to count toward storage limits. Reports expire with demo data.
-The shared room expires one hour after it opens. Replacing it clears report
-records, rate windows and all shared matches and notes.
+Each shared reset clears the rate window and report records.
+
+## Reset schedule
+
+A private story resets after 12 hours. All three fictional people start
+again with no choices, matches or notes. Browser sessions last 24 hours.
+The first join starts a one-hour shared window. Every shared reset clears
+all seats, choices, matches, reports and notes. Guests return to private
+mode and can opt in again for the new hour. A seat reserved near the end
+of a browser session stays unavailable to others until shared expiry.
+The private choices, matches and notes are deleted at session expiry.
+The server discards the browser handle and reserves only the seat through
+the end of that shared window.
+
+The [generation ledger](db/migrate/004_cycles.blood) and MySQL step 10
+store a separate deadline for each private session and the shared room.
+On upgrade, the server starts the new private schedule within each existing
+session's remaining lifetime. The interface shows the next reset in UTC.
+A manual reset starts a fresh private generation without extending the
+deadline. It cannot clear a shared room or another visitor's sandbox.
+
+The [cleanup worker](app/jobs/expire_demos.blood) runs on demand before
+application and operator requests. Deadlines come from the server clock.
+An idle server does no background work. The next request handles due
+changes under one database write lock before displaying data. A reset
+rotates form proofs and assigns a new generation. Responses use no-store
+and there is no page cache. Reload an old tab if a form is rejected.
+
+The [lifecycle tests](test/demo_lifecycle_tests.blood) advance a test clock,
+race two cleanup workers, reopen the database and verify that the other
+generation survives each reset. The [standalone suite](test/standalone_tests.blood)
+also kills its disposable database child with a reset transaction still open,
+then restarts it using the same journal.
 
 ## Shared limits
 

@@ -78,8 +78,9 @@ testing and has no public authentication endpoint.
    Choose **Reset private demo → Clear & restart** to try again.
 
 A new cookie jar starts an independent story. The server binds the character and
-room to that session. Private stories last 24 hours. Expired records are reclaimed
-when visits renew or a new visitor arrives. The database accepts up to 512 sessions
+room to that session. A [private story resets](PLAYGROUND.md#reset-schedule)
+after 12 hours. Browser sessions last 24 hours. The first application request
+after a deadline reclaims expired records. The database accepts up to 512 sessions
 and 50 notes per match. Each private note is limited to 400 UTF-8 bytes.
 
 Open the same conversation link in a second browser profile before making
@@ -101,8 +102,8 @@ FANGMATES_SHARED=1 tmp/fangmates server --database tmp/demo.sqlite3 --port 0 --w
 Open two separate browser profiles and choose **Play with others → Join shared
 playground** in each. The first two seats are Mira and Sol. Shared decks show
 the earliest seats first so Mira and Sol can immediately like each other.
-Use **Refresh** to read preset greetings. The shared room lasts one hour
-from its first join. Seats stay reserved until that reset. Leaving returns each
+Use **Refresh** to read preset greetings. The first join starts the initial
+hour. New generations then run for one hour from each reset. Leaving returns each
 visitor to their private story. Omit the flag on restart to disable shared play.
 Use **Report note** or **Block** within a shared conversation. The operator can
 pause sharing and review reported greetings. Keep this exercise on loopback.

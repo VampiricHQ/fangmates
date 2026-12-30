@@ -27,6 +27,7 @@ priv fn dating_action(req: http.Request, config: AppConfig, action: str)
     let key = session_key(input.cookie)
     let now = std.time.wall_ns() / 1_000_000_000
     let response = try {
+        maintain_demos(now, config.postgres)?
         if req.method() == .Post {
             if input.origin != .Some(input.site.clone()) { return http.Response.status(403) }
             let token = input.form_token ?? return http.Response.status(403)
@@ -50,7 +51,7 @@ priv fn dating_action(req: http.Request, config: AppConfig, action: str)
                 }
             })?
         } else {
-            let session = arrive(key, now)?
+            let session = arrive(key, now, config.postgres)?
             let result = sql.tx(|mut tx: sql.Tx| -> http.Response {
                 provide { sql.InTx(tx.id()) } {
                     let visitor = lookup(session.handle, now)? ?? fail sql.Error.NotFound
@@ -118,8 +119,9 @@ priv fn change(req: http.Request, v: Visitor, action: str, shared: bool, now: i6
 priv fn show_page(v: Visitor, action: str, req: http.Request, shared: bool)
     -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error } {
     let cast = profiles()?
+    let cycle = demo_cycle(current_room(v))?
     if !shared && v.playing == 1 {
-        return http.Response.html(200, leave_page(v, cast))
+        return http.Response.html(200, leave_page(v, cast, cycle))
     }
     let friends = partners(current_room(v), current_member(v))?
     let content = if action == "conversation" {
@@ -131,7 +133,7 @@ priv fn show_page(v: Visitor, action: str, req: http.Request, shared: bool)
     } else {
         discover_view(v, discover(current_room(v), current_member(v))?)
     }
-    http.Response.html(200, layout(v, cast, friends.len(), content, action, shared))
+    http.Response.html(200, layout(v, cast, friends.len(), content, action, shared, cycle))
 }
 
 priv fn database_failure(reason: sql.Error) -> http.Response {

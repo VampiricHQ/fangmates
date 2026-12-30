@@ -44,19 +44,32 @@ priv fn expire_rooms(now: i64) needs { sql.Db, std.sys.Random } fails { sql.Erro
                 WHERE room_id = ${row.room_id}".exec()?
         }
     }
+    // Keep an occupied seat unavailable to new guests until the shared
+    // reset. Expire the private history and browser handle on time. A
+    // reservation cannot be a session cookie, which must be 48 bytes.
+    let held = sql"SELECT v.room_id FROM visitors v INNER JOIN rooms r ON r.id=v.room_id
+        WHERE v.seat IS NOT NULL AND r.expires <= $now".query_as<Seated>()?
+    for row in held {
+        let slot = row.room_id
+        let marker = "reserved-$slot"
+        let deadline = sql"SELECT expires FROM rooms WHERE id=0".scalar<i64>()?
+        rollover_private(slot)?
+        let _ = sql"UPDATE visitors SET handle=$marker,playing=0 WHERE room_id=$slot".exec()?
+        let _ = sql"UPDATE rooms SET expires=$deadline WHERE id=$slot".exec()?
+    }
     let _ = sql"DELETE FROM rooms WHERE expires <= $now".exec()?
 }
 
 @derive(Copy, sql.Row)
 priv struct Seated { room_id: i64 }
 
-priv fn arrive(handle: str, now: i64) -> Visitor needs { sql.Db, std.sys.Random } fails { sql.Error } {
+priv fn arrive(handle: str, now: i64, postgres: bool = false) -> Visitor needs { sql.Db, std.sys.Random } fails { sql.Error } {
     if !handle.is_empty() && !cycle_expired(now)? {
         if lookup(handle, now)? is .Some(v) { return v }
     }
     sql.tx_write(|mut tx: sql.Tx| -> Visitor {
         provide { sql.InTx(tx.id()) } {
-            mysql_writer()?
+            play_writer(postgres)?
             expire_rooms(now)?
             if lookup(handle, now)? is .Some(v) { return v }
             if sql"SELECT COUNT(*) FROM visitors".scalar<i64>()? >= 512 { fail sql.Error.Busy }
@@ -70,6 +83,7 @@ priv fn arrive(handle: str, now: i64) -> Visitor needs { sql.Db, std.sys.Random 
             } else {
                 sql"INSERT INTO rooms (expires) VALUES ($expires) RETURNING id".returning_one<NewRoom>()?
             }
+            schedule_private(room.id, now, expires)?
             let key = ticket()?
             let token = ticket()?
             let _ = sql"INSERT INTO visitors(room_id, handle, token, actor)
@@ -84,10 +98,22 @@ priv struct NewRoom { id: i64 }
 
 priv fn reset_private(v: Visitor) needs { sql.Db, std.sys.Random } fails { sql.Error } {
     if v.playing == 1 { fail .Usage }
+    rollover_private(v.room_id)?
+    install_cycle(v.room_id, demo_cycle(v.room_id)?.deadline)?
+}
+
+priv fn rollover_private(slot: i64) needs { sql.Db, std.sys.Random } fails { sql.Error } {
     let token = ticket()?
-    let _ = sql"DELETE FROM matches WHERE room_id = ${v.room_id}".exec()?
-    let _ = sql"DELETE FROM decisions WHERE room_id = ${v.room_id}".exec()?
-    let _ = sql"UPDATE visitors SET actor = 11, token = $token WHERE room_id = ${v.room_id}".exec()?
+    let _ = sql"DELETE FROM matches WHERE room_id=$slot".exec()?
+    let _ = sql"DELETE FROM decisions WHERE room_id=$slot".exec()?
+    let _ = sql"UPDATE visitors SET actor=11,token=$token WHERE room_id=$slot".exec()?
+}
+
+priv fn rollover_shared(now: i64) needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    expire_rooms(now)?
+    let deadline = now + PLAY_SECONDS
+    let _ = sql"INSERT INTO rooms(id,expires) VALUES (0,$deadline)".exec()?
+    install_cycle(0, deadline)?
 }
 
 priv fn change_actor(v: Visitor, actor: i64) needs { sql.Db, std.sys.Random } fails { sql.Error } {
@@ -104,13 +130,14 @@ priv fn play(v: Visitor, now: i64) needs { sql.Db, std.sys.Random } fails { sql.
     } else {
         let _ = sql"INSERT INTO rooms(id, expires) VALUES (0, $until) ON CONFLICT(id) DO NOTHING".exec()?
     }
+    let deadline = sql"SELECT expires FROM rooms WHERE id=0".scalar<i64>()?
+    schedule_shared(deadline)?
     let seat = v.seat ?? (sql"SELECT m.id FROM members m
         LEFT JOIN visitors v ON m.id = v.seat WHERE v.seat IS NULL
         ORDER BY m.id LIMIT 1".scalar_opt<i64>()? ?? fail sql.Error.Busy)
     let token = ticket()?
     let _ = sql"UPDATE visitors SET seat = $seat, playing = 1, token = $token
         WHERE room_id = ${v.room_id}".exec()?
-    let _ = sql"UPDATE rooms SET expires = $until WHERE id = ${v.room_id} AND expires < $until".exec()?
 }
 
 priv fn leave(v: Visitor) needs { sql.Db, std.sys.Random } fails { sql.Error } {

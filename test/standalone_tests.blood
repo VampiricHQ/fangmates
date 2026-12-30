@@ -91,6 +91,7 @@ test "Hemocortex standalone runs the same request journeys and races two separat
         build.timeout_ns = 180_000_000_000
         let result = std.sys.Process.run_status(build)?
         std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+        crash_during_reset(exe, dir.join("replaced.hcx")?)?
         let key = std.enc.hex_str(std.sys.Random.bytes(32)?)
         for scenario in ["moderation", "private", "shared", "forms", "race"] {
             let path = dir.join("$scenario.hcx")?
