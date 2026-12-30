@@ -58,14 +58,14 @@ Stop the web app. Build the pinned Hemocortex server from the Fangmates checkout
 ```sh
 mkdir -p tmp
 blood build demo_db.main --frozen --release -o tmp/demo_db
-tmp/demo_db tmp/remote.hcx 4949
+tmp/demo_db tmp/remote.hcx 4951
 ```
 
 Wait for `READY`. In the Fangmates directory, use the app from the previous step. Each application worker opens a separate database connection.
 
 ```sh
-tmp/fangmates db prepare --database hc://127.0.0.1:4949
-tmp/fangmates server --database hc://127.0.0.1:4949 --port 13103 --workers 2
+tmp/fangmates db prepare --database hc://127.0.0.1:4951
+tmp/fangmates server --database hc://127.0.0.1:4951 --port 13103 --workers 2
 ```
 
 The application prints its own HTTP port. Open that port in the browser.
