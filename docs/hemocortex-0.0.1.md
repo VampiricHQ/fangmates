@@ -4,9 +4,9 @@ Hemocortex is experimental. SQLite remains the default. The [application checks]
 
 That release checkout uses [adapter `80f44d0`](https://github.com/VampiricHQ/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7) and [engine `860d7cd`](https://github.com/VampiricHQ/hemocortex/tree/860d7cdb43cec4db24e9a4a384fb1182da647bab).
 
-The current [development lockfile](../package.lock) pins [adapter `32d8d1e`](https://github.com/VampiricHQ/vamp_hemocortex/tree/32d8d1eeb2f31a03eb026b9b77879ca51628fbb0) and [engine `17437ae`](https://github.com/VampiricHQ/hemocortex/tree/17437aef3e80d4a6dae3296966b1d8513d4c45b0). The embedded app and [bundled server](../lib/standalone/package.blood) both share snapshots among read-only transactions that start at the same commit. If a new note arrives during a [live conversation check](../app/models/demo_events.blood), that check sees the same snapshot for permissions and messages. A later check can see the new note.
+The current [development lockfile](../package.lock) pins [adapter `9d7a2ff`](https://github.com/VampiricHQ/vamp_hemocortex/tree/9d7a2ff687c02b67a3fd5ddd129680b11d2e5a10) and [engine `7ccfb44`](https://github.com/VampiricHQ/hemocortex/tree/7ccfb44930301f1f5a12ae958d774cfc13458770). The embedded app and [bundled server](../lib/standalone/package.blood) both share snapshots among read-only transactions that start at the same commit. If a new note arrives during a [live conversation check](../app/models/demo_events.blood), that check sees the same snapshot for permissions and messages. A later check can see the new note.
 
-Both modes use the same incremental index and foreign key checks during batch inserts and replay. The adapter can wait up to 120 ms in total requested delays when an immediate writer is busy before starting. It never replays an application write or commit.
+Both modes use the same incremental index and foreign key checks during batch inserts and replay. An immediate writer now copies tables as it edits them. If another writer is busy, the adapter can request up to 120 ms of delays before starting a transaction. The [standalone server](../lib/standalone/main.blood) keeps serving the active writer while the waiting client backs off. The adapter never replays an application write or commit.
 
 ## Embedded
 
