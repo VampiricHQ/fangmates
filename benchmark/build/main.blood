@@ -18,6 +18,10 @@ priv fn overlay(path: str, source: str) -> str fails { std.sys.IoError } {
     let text = source.clone()
     if path == "main.blood" {
         text = splice(text, "run(args)?", "bench_main(args)?")?
+        text = splice(text, "needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Net",
+            "needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net")?
+        text = splice(text, "operator_digest(std.sys.Env.var(\"FANGMATES_MODERATOR\") ?? \"\")", "\"\"")?
+        text = splice(text, "std.sys.Env.var(\"FANGMATES_SHARED\") == .Some(\"1\") && !config.moderator_digest.is_empty()", "false")?
     } else if path == "config/workers.blood" {
         text = splice(text, "app_action(req, config, table)", "bench_timed(req, config, table)")?
     } else if path == "db/migrate/002_matching.blood" {
@@ -32,9 +36,8 @@ priv fn overlay(path: str, source: str) -> str fails { std.sys.IoError } {
         text = splice(text, "if other != 11 && other != 22 && other != 33",
             "if !bench_member(other)?")?
         text = splice(text, "let cast = profiles()?", "let cast = bench_cast(v, action, req)?")?
+        text = splice(text, "let friends = partners(", "let friends = bench_partners(")?
         text = splice(text, "discover(current_room(v), current_member(v))?", "bench_deck(v, req)?")?
-    } else if path == "app/models/profile.blood" {
-        text = splice(text, "d.target IS NULL ORDER BY $$order", "d.target IS NULL ORDER BY $$order LIMIT 2")?
     } else if path == "app/views/profiles.blood" {
         text = splice(text, "cast_controls(v, cast, shared)", "bench_account(v, cast, shared)")?
         text = splice(text, "2 profiles left", "More profiles")?

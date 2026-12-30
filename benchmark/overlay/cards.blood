@@ -1,0 +1,90 @@
+namespace fangmates
+
+// Subscription to a benchmark lane is provisioned offline. No reset, seat
+// changes or moderator controls can move that lane to another identity.
+priv fn bench_action(action: str) -> bool {
+    action == "discover" || action == "conversation" || action == "matches" ||
+        action == "decide" || action == "send" || action == "block"
+}
+
+priv fn bench_account(v: Visitor, cast: [Profile], _shared: bool) -> html.Html {
+    html"""
+        <h2>Signed in as ${name_for(cast, current_member(v))}</h2>
+        <p>Only mutual matches can exchange notes.</p>
+        """
+}
+
+priv fn bench_member(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM members WHERE id=$id".scalar<i64>()? == 1
+}
+
+// The public switcher lists the three demo accounts. Here only the current
+// account and, on a chat page, the correspondent have a name to render.
+priv fn bench_cast(v: Visitor, action: str, req: http.Request) -> Vec<Profile>
+    needs { sql.Db } fails { sql.Error } {
+    let actor = current_member(v)
+    let cast = sql"SELECT id, name, age, home, bio, interest, first_date FROM members WHERE id=$actor".query_as<Profile>()?
+    if action == "conversation" {
+        let other = std.num.parse_i64(req.param(0) ?? "") ?? fail sql.Error.NotFound
+        cast.push(sql"SELECT id, name, age, home, bio, interest, first_date FROM members WHERE id=$other".query_one<Profile>()?)
+    }
+    move cast
+}
+
+@derive(Copy, sql.Row)
+priv struct BenchDecision { target: i64 }
+
+@derive(Copy, sql.Row)
+priv struct BenchPair { lo: i64, hi: i64 }
+
+// Avoid materializing members × matches. The room predicate, unblocked
+// status and either-side participant check are identical to partners().
+priv fn bench_partners(room: i64, actor: i64) -> Vec<Profile> needs { sql.Db } fails { sql.Error } {
+    let pairs = sql"SELECT lo,hi FROM matches WHERE room_id=$room AND blocked=0
+        AND (lo=$actor OR hi=$actor) ORDER BY lo,hi".query_as<BenchPair>()?
+    let friends = Vec.new<Profile>()
+    for edge in pairs {
+        let other = if edge.lo == actor { edge.hi } else { edge.lo }
+        friends.push(sql"SELECT id,name,age,home,bio,interest,first_date FROM members WHERE id=$other".query_one<Profile>()?)
+    }
+    move friends
+}
+
+// Resolve one actor's decisions before paging the deck. A cartesian scan
+// of the scored members × decisions exceeds the engine's join budget.
+// Return the first two eligible cards, enough for the view's last-card flag.
+priv fn first_cards(room: i64, actor: i64) -> Vec<Profile> needs { sql.Db } fails { sql.Error } {
+    let prior = sql"SELECT target FROM decisions WHERE room_id=$room AND actor=$actor".query_as<BenchDecision>()?
+    let skip = Vec.new<i64>()
+    for edge in prior { skip.push(edge.target) }
+    let deck = Vec.new<Profile>()
+    let before = std.i64.MAX
+    loop {
+        let page = sql"SELECT id,name,age,home,bio,interest,first_date FROM members
+            WHERE id<$before AND id<>$actor ORDER BY id DESC LIMIT 64".query_as<Profile>()?
+        if page.is_empty() { return move deck }
+        for p in move page {
+            before = p.id
+            if skip.contains(p.id) { continue }
+            deck.push(move p)
+            if deck.len() == 2 { return move deck }
+        }
+    }
+}
+
+// The normal path renders the first eligible card in descending ID order.
+// The harness may find a specific live form *before* timing without changing
+// discovery order or making self/decided cards visible.
+priv fn bench_deck(v: Visitor, req: http.Request) -> Vec<Profile> needs { sql.Db } fails { sql.Error } {
+    let room = current_room(v)
+    let actor = current_member(v)
+    if req.query().is_empty() { return first_cards(room, actor)? }
+    let q = std.bytes.to_str(req.query()) ?? fail sql.Error.Usage
+    let fields = vamp_web.checked_fields(http.parse_query_pairs(q) ?? fail sql.Error.Usage, ["target"]) ?? fail sql.Error.Usage
+    let target = std.num.parse_i64(fields[0]) ?? fail sql.Error.Usage
+    if actor == target || sql"SELECT COUNT(*) FROM decisions
+        WHERE room_id=$room AND actor=$actor AND target=$target".scalar<i64>()? != 0 { fail .NotFound }
+    let cards = sql"SELECT id,name,age,home,bio,interest,first_date FROM members WHERE id=$target".query_as<Profile>()?
+    if cards.is_empty() { fail .NotFound }
+    move cards
+}

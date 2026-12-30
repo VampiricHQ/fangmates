@@ -1,5 +1,7 @@
 namespace fangmates
 
+priv const EPOCH: i64 = 1_735_689_600
+
 test "pinned fixtures reject drift before any schema or credential changes" {
     assert (try fixture_scale(std.bytes.of_str("wrong").view_of())) is .Err(.Usage)
 }
@@ -12,6 +14,8 @@ test "same-room real sessions use distinct CSRF tokens and cannot switch actors"
         install_cycle(1, deadline)?
         let roster = std.bytes.Bytes.new()
         bench_sessions([11,22,33], mut roster)?
+        assert http.call(.Get, "/").status == 403
+        assert sql"SELECT COUNT(*) FROM visitors".scalar<i64>()? == 6
         let lines = roster.into_str_lossy().split("\n")
         assert lines.len() == 7
         let jars = Vec.new<VisitorJar>()
@@ -24,17 +28,21 @@ test "same-room real sessions use distinct CSRF tokens and cannot switch actors"
         assert jars[0].cookie != jars[1].cookie
         let mira = read_page(jars[0], "/?target=22")
         assert mira.contains("name=\"target\" value=\"22\"")
+        assert !mira.contains("action=\"/actor\"") && !mira.contains("action=\"/reset\"")
+        let _ = read_page(jars[0], "/?target=11", 404)
+        let _ = read_page(jars[0], "/?target=99", 404)
         let like = rendered(mira, "/decisions", "choice", "like")
         let _ = follow(jars[1], like, 403)
         let _ = follow(jars[0], like)
         let _ = read_page(jars[1], "/?target=22", 404)
         let sol = read_page(jars[2], "/?target=11")
         let chat = follow(jars[2], rendered(sol, "/decisions", "choice", "like"))
-        assert chat.contains("Mutual match")
+        assert chat.contains("Signed in as Sol") && chat.contains("Mutual match")
         let _ = read_page(jars[1], "/matches/22")
         let _ = read_page(jars[4], "/matches/11", 404)
         let _ = follow(jars[4], rendered(chat, "/matches/11/messages", "", "", "Midnight coffee?"), 403)
         let token = attr(read_page(jars[4], "/"), "value")
+        assert token.len() == 48
         let _ = follow(jars[4], Submission { path: "/actor", fields: "token=$token&actor=22" }, 404)
         let _ = follow(jars[4], Submission { path: "/matches/11/messages",
             fields: "token=$token&nonce=${ticket()?}&body=Midnight" }, 404)

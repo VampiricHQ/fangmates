@@ -1,0 +1,68 @@
+namespace fangmates
+
+@derive(std.Json)
+priv struct BenchAction {
+    id: u64, slot: u64, created_s: u64, race: u64, actor: u64, kind: str, target: u64,
+    method: str, path: str, value: str, form: str, follow: str, if_matched: str,
+}
+
+// Functional replay only. The external harness releases the paired requests
+// concurrently and measures the network. Here their deterministic serial
+// order gives an exact HTML, redirect and final-state oracle.
+@timeout(ms: 120_000)
+test "optional v3 quick trace submits 30 rendered decisions through the application" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, sql.sqlite.Memory,
+              std.sys.Random.Live, Application(.{}, app_routes(false)) } {
+        let dir = std.sys.Env.var("FANGMATES_BENCH_INPUTS") ?? ""
+        if dir.is_empty() { std.r#test.skip("needs the independent v3 quick CSV and trace") }
+        let source = std.sys.Fs.read_regular_bounded_nofollow("$dir/fangmates-quick.csv", 65_536)?
+        let scale = fixture_scale(source.view_of())?
+        let csv = source.to_str() ?? fail sql.Error.Usage
+        let _ = sql.migrate(migrations())?
+        let roster = bench_load(csv, scale, false)?.into_str_lossy()
+        assert (try bench_load(csv, scale, false)) is .Err(.Usage)
+        let sessions = roster.split("\n")
+        assert sessions.len() == 201
+        let sol = sql"SELECT first_date FROM members WHERE id=22".scalar<str>()?
+        assert sol == "A midnight set at the jazz club, then bagels."
+        let trace = std.sys.Fs.read_text("$dir/fangmates-quick.jsonl")?
+        let actions = 0u64
+        let matches = 0u64
+        for line in trace.split("\n") {
+            if line.is_empty() { continue }
+            let action = std.json.decode<BenchAction>(line) ?? fail sql.Error.Usage
+            let lane = action.id % 2
+            let session = std.json.decode<BenchSession>(sessions[(action.actor - 1) * 2 + lane]) ?? fail sql.Error.Usage
+            assert session.actor == action.actor.to_i64() && session.lane == lane
+            let jar = VisitorJar { cookie: "fangmates=${session.cookie}" }
+            if action.method == "GET" {
+                let page = read_page(jar, action.path)
+                let name = sql"SELECT name FROM members WHERE id=${session.actor}".scalar<str>()?
+                assert page.contains("Signed in as $name")
+                if action.kind == "match" {
+                    assert page.contains("Mutual match") && page.contains("Send the first note.")
+                } else {
+                    let id = sql"SELECT p.id FROM members p LEFT JOIN decisions d ON d.target=p.id AND d.room_id=1 AND d.actor=${session.actor}
+                        WHERE p.id<>${session.actor} AND d.target IS NULL ORDER BY p.id DESC LIMIT 1".scalar<i64>()?
+                    assert page.contains("name=\"target\" value=\"$id\"")
+                }
+            } else {
+                let before = read_page(jar, "/?target=${action.target}")
+                let form = rendered(before, action.path, "choice", action.value)
+                assert form.fields.ends_with("&${action.form}")
+                let page = follow(jar, form)
+                if action.race > 0 && action.race != action.id {
+                    assert page.contains("Mutual match")
+                    matches += 1
+                } else { assert page.contains("<h1>Discover</h1>") }
+            }
+            actions += 1
+        }
+        assert actions == 100 && matches == 1
+        assert sql"SELECT COUNT(*) FROM decisions".scalar<i64>()? == 930
+        assert sql"SELECT COUNT(*) FROM decisions WHERE liked=TRUE".scalar<i64>()? == 216
+        assert sql"SELECT COUNT(*) FROM matches".scalar<i64>()? == 101
+        assert sql"SELECT COUNT(*) FROM matches WHERE lo=11 AND hi=22 AND blocked=0".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM messages".scalar<i64>()? == 0
+    }
+}

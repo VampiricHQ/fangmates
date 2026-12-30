@@ -1,0 +1,209 @@
+namespace fangmates
+
+@derive(Copy)
+priv struct BenchScale { members: i64, decisions: i64 }
+
+@derive(std.Json)
+priv struct BenchSession { actor: i64, lane: u64, cookie: str }
+
+// Only accept byte-identical v3 fixtures from the independent protocol
+// generator. This binds row order, timestamps, edge IDs and every profile.
+priv fn fixture_scale(bytes: [u8]) -> BenchScale fails { sql.Error } {
+    match std.enc.hex_str(std.crypto.sha256(bytes)) {
+        "522e52734cf1e3a2e4b1451eb2c8919371a0dab05d6897fb0514f8e40271f68f" =>
+            BenchScale { members: 100, decisions: 900 },
+        "82b83d23d4ce907bc500352a4ed5e29564b13864e1e5e446ccbb54cb10af66a6" =>
+            BenchScale { members: 10_000, decisions: 240_000 },
+        _ => fail sql.Error.Usage,
+    }
+}
+
+priv fn flush_rows(table: str, mut rows: Vec<sql.Query>) needs { sql.Db } fails { sql.Error } {
+    if rows.is_empty() { return }
+    let values = sql.join_queries(rows, ",")
+    let insert = match table {
+        "member" => sql"INSERT INTO members(id,name,age,home,bio,interest,first_date) VALUES $values",
+        "visitor" => sql"INSERT INTO visitors(room_id,handle,token,actor) VALUES $values",
+        _ => fail sql.Error.Usage,
+    }
+    if insert.exec()? != rows.len().to_i64() { fail .Internal }
+    rows.clear()
+}
+
+priv fn bench_sessions(actors: [i64], mut roster: std.bytes.Bytes)
+    needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let rows = Vec.new<sql.Query>()
+    for actor in actors {
+        for lane in 0u64..2 {
+            let cookie = ticket()?
+            let token = ticket()?
+            rows.push(sql"(1,$cookie,$token,$actor)")
+            roster.push_str(std.json.encode(BenchSession { actor, lane, cookie: cookie.clone() }))
+            roster.push_str("\n")
+            if rows.len() >= 128 { flush_rows("visitor", mut rows)? }
+        }
+    }
+    flush_rows("visitor", mut rows)?
+}
+
+// The only quoted cell in the two pinned byte streams is Sol's final
+// first_date field. Never feed a CSV value back into SQL as source text.
+priv fn member_row(line: str) -> sql.Query fails { sql.Error } {
+    let columns = line.split(",")
+    if columns.len() < 11 { fail .Usage }
+    let id = std.num.parse_i64(columns[1]) ?? fail sql.Error.Usage
+    let age = std.num.parse_i64(columns[6]) ?? fail sql.Error.Usage
+    let date = if columns.len() == 11 { columns[10].clone() } else {
+        let tail = line.split_once(",\"") ?? fail sql.Error.Usage
+        if !tail.after.ends_with("\"") || tail.after.len() < 2 { fail .Usage }
+        tail.after[0..tail.after.len() - 1].clone()
+    }
+    sql"($id,${columns[5]},$age,${columns[7]},${columns[8]},${columns[9]},$date)"
+}
+
+// A scored fixture needs 250k edges. The standalone protocol allows 1,024
+// binds per request. Use 4,096-row numeric batches for these pure edges.
+// Only canonical positive integers and fixed TRUE/FALSE literals reach
+// the statement. No CSV field or supplied string becomes SQL source.
+priv fn flush_edges(table: str, mut tuples: std.bytes.Bytes, count: i64) needs { sql.Db } fails { sql.Error } {
+    if count == 0 { return }
+    let values = tuples.to_str() ?? fail sql.Error.Internal
+    let statement = match table {
+        "decision" => "INSERT INTO decisions(room_id,actor,target,liked) VALUES $values",
+        "match" => "INSERT INTO matches(room_id,lo,hi) VALUES $values",
+        _ => fail sql.Error.Usage,
+    }
+    if sql.exec(statement, [])? != count { fail .Internal }
+    tuples.clear()
+}
+
+priv fn bench_rows(csv: str, scale: BenchScale) -> std.bytes.Bytes needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let rows = Vec.new<sql.Query>()
+    let table = "member"
+    let count = 0i64
+    let tuples = std.bytes.Bytes.new()
+    let roster = std.bytes.Bytes.new()
+    let start = 0u64
+    let bytes = std.bytes.of_str(csv)
+    for end in 0u64..bytes.len() {
+        if bytes.view_of()[end] != 10 { continue }
+        let line = csv[start..end].clone()
+        let header = start == 0
+        start = end + 1
+        if header { continue }
+        let key = (line.split_once(",") ?? fail sql.Error.Usage).before
+        if key == "member" {
+            if table != "member" { fail .Usage }
+            rows.push(member_row(line)?)
+            if rows.len() == 128 { flush_rows("member", mut rows)? }
+            continue
+        }
+        if table == "member" {
+            flush_rows("member", mut rows)?
+            let actors = Vec.new<i64>()
+            for id in 1i64..scale.members+1 { actors.push(id) }
+            bench_sessions(actors, mut roster)?
+        }
+        if key != table || count == 4096 {
+            flush_edges(table, mut tuples, count)?
+            count = 0
+            table = key.clone()
+        }
+        let columns = line.split(",")
+        if columns.len() != 11 { fail .Usage }
+        let actor = std.num.parse_i64(columns[2]) ?? fail sql.Error.Usage
+        let target = std.num.parse_i64(columns[3]) ?? fail sql.Error.Usage
+        if actor <= 0 || actor > scale.members || target <= 0 || target > scale.members { fail .Usage }
+        if count != 0 { tuples.push_str(",") }
+        if key == "decision" {
+            let like = match columns[5] { "like" => "TRUE", "pass" => "FALSE", _ => fail sql.Error.Usage }
+            tuples.push_str("(1,$actor,$target,$like)")
+        } else if key == "match" { tuples.push_str("(1,$actor,$target)") }
+        else { fail .Usage }
+        count += 1
+    }
+    flush_edges(table, mut tuples, count)?
+    move roster
+}
+
+// Keep each COUNT below the supported intermediate row budget on the
+// scored dataset. All providers use the same ranges.
+priv fn bench_decision_count(members: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let n = 0i64
+    let cursor = 1i64
+    while cursor <= members {
+        let last = cursor + 1999
+        n += sql"SELECT COUNT(*) FROM decisions WHERE room_id=1 AND actor BETWEEN $cursor AND $last".scalar<i64>()?
+        cursor = last + 1
+    }
+    n
+}
+
+priv fn bench_load(csv: str, scale: BenchScale, pg: bool) -> std.bytes.Bytes
+    needs { sql.Db, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+    if !schema_ready(pg)? { fail .Usage }
+    sql.tx_write(|mut tx: sql.Tx| -> std.bytes.Bytes {
+        provide { sql.InTx(tx.id()) } {
+            play_writer(pg)?
+            if sql"SELECT COUNT(*) FROM rooms".scalar<i64>()? != 0 ||
+               sql"SELECT COUNT(*) FROM members".scalar<i64>()? != 3 ||
+               sql"SELECT COUNT(*) FROM demo_cycles".scalar<i64>()? != 0 { fail sql.Error.Usage }
+            // The benchmark migration checksum differs from the public app.
+            // Only replace the untouched three-member seed on this fresh DB.
+            if sql"DELETE FROM members WHERE id IN (11,22,33)".exec()? != 3 { fail sql.Error.Usage }
+            let expires = std.time.wall_ns() / 1_000_000_000 + SESSION_SECONDS
+            let _ = sql"INSERT INTO rooms(id,expires) VALUES (1,$expires)".exec()?
+            install_cycle(1, expires)?
+            let roster = bench_rows(csv, scale)?
+            if sql"SELECT COUNT(*) FROM members".scalar<i64>()? != scale.members ||
+               sql"SELECT COUNT(*) FROM visitors".scalar<i64>()? != scale.members * 2 ||
+               bench_decision_count(scale.members)? != scale.decisions ||
+               sql"SELECT COUNT(*) FROM decisions WHERE liked=TRUE".scalar<i64>()? != scale.members * 2 ||
+               sql"SELECT COUNT(*) FROM matches".scalar<i64>()? != scale.members ||
+               sql"SELECT COUNT(*) FROM messages".scalar<i64>()? != 0 { fail sql.Error.Internal }
+            move roster
+        }
+    })?
+}
+
+priv fn bench_import(args: [str]) -> BenchScale
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots }
+    fails { sql.Error, std.sys.IoError } {
+    if args.len() != 7 || args[1] != "--database" || args[3] != "--fixture" || args[5] != "--roster" ||
+        !args[4].starts_with("/") || !args[6].starts_with("/") { fail sql.Error.Usage }
+    let options = boot_options(["db", "prepare", "--database", args[2].clone()]) ?? fail sql.Error.Usage
+    let path = options.database
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(args[4], 16_777_216)?
+    let scale = fixture_scale(bytes.view_of())?
+    let csv = bytes.to_str() ?? fail sql.Error.Usage
+    let output = args[6]
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(output), .ReadWriteCreateNew, 384)?
+    errdefer { let _ = try std.sys.Fs.remove(output) }
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    let roster = if path.starts_with("pg:") {
+        let pool = pg_config(path)?
+        provide { sql.pg.Open(pool) } { bench_load(csv, scale, true)? }
+    } else if vamp_hemocortex.selected(path) {
+        provide { vamp_hemocortex.Open(path) } { bench_load(csv, scale, false)? }
+    } else {
+        if !std.sys.Fs.exists(path)? { fail sql.Error.Usage }
+        provide { sql.sqlite.Open(path, .{}) } { bench_load(csv, scale, false)? }
+    }
+    let at = 0u64
+    while at < roster.len() {
+        let n = std.sys.Fs.write_at(fd, at, roster.view_of()[at..roster.len()])?
+        if n == 0 { fail sql.Error.Connection }
+        at += n
+    }
+    std.sys.Fs.sync(fd, .Stable)?
+    scale
+}
+
+priv fn bench_main(args: [str]) -> u8
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll,
+            std.sys.Random, std.sys.Dns, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+    if args.is_empty() || args[0] != "bench-import" { return run(args)? }
+    let scale = bench_import(args) ?? return report(1, "benchmark import failed, discard the private trial")?
+    std.sys.Stdio.write_out_no_sigpipe("{\"members\":${scale.members},\"sessions\":${scale.members*2},\"decisions\":${scale.decisions},\"matches\":${scale.members}}\n")?
+    0
+}
