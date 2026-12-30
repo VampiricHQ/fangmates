@@ -22,7 +22,7 @@ priv fn overlay(path: str, source: str) -> str fails { std.sys.IoError } {
         text = splice(text, "app_action(req, config, table)", "bench_timed(req, config, table)")?
     } else if path == "db/migrate/002_matching.blood" {
         // One shared trial room, independent session credentials for every lane.
-        text = splice(text, "room_id \$number PRIMARY KEY REFERENCES rooms(id)", "room_id \$number NOT NULL REFERENCES rooms(id)")?
+        text = splice(text, "room_id $$number PRIMARY KEY REFERENCES rooms(id)", "room_id $$number NOT NULL REFERENCES rooms(id)")?
         text = splice(text, "handle TEXT NOT NULL UNIQUE", "handle TEXT NOT NULL PRIMARY KEY")?
     } else if path == "app/controllers/profiles.blood" {
         text = splice(text, "let key = session_key(input.cookie)", "let key = session_key(input.cookie)
@@ -34,7 +34,7 @@ priv fn overlay(path: str, source: str) -> str fails { std.sys.IoError } {
         text = splice(text, "let cast = profiles()?", "let cast = bench_cast(v, action, req)?")?
         text = splice(text, "discover(current_room(v), current_member(v))?", "bench_deck(v, req)?")?
     } else if path == "app/models/profile.blood" {
-        text = splice(text, "d.target IS NULL ORDER BY \$order", "d.target IS NULL ORDER BY \$order LIMIT 2")?
+        text = splice(text, "d.target IS NULL ORDER BY $$order", "d.target IS NULL ORDER BY $$order LIMIT 2")?
     } else if path == "app/views/profiles.blood" {
         text = splice(text, "cast_controls(v, cast, shared)", "bench_account(v, cast, shared)")?
         text = splice(text, "2 profiles left", "More profiles")?
