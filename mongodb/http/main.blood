@@ -1,0 +1,124 @@
+namespace fangmates_mongo
+
+priv struct HttpOptions {
+    command: str
+    uri: str
+    port: u16 = 0
+    workers: u64 = 2
+}
+
+priv fn local_uri(text: str) -> str fails { vamp_mongodb.Error } {
+    let port = std.num.parse_u16(text) ?? fail vamp_mongodb.Error.Configuration
+    if port == 0 || text != "$port" { fail .Configuration }
+    "mongodb://127.0.0.1:$port/?directConnection=true&replicaSet=vamp_preflight&readConcernLevel=majority&w=majority&journal=true&retryWrites=false&serverSelectionTimeoutMS=5000&socketTimeoutMS=5000"
+}
+
+priv fn http_options(args: [str]) -> HttpOptions fails { vamp_mongodb.Error } {
+    if args.len() < 3 { fail .Configuration }
+    let server = args[0] == "server"
+    if !server && (args[0] != "db" || (args[1] != "prepare" && args[1] != "verify")) { fail .Configuration }
+    let result = HttpOptions { command: if server { "server" } else { args[1].clone() }, uri: "" }
+    let seen = Vec.new<str>()
+    let i = if server { 1u64 } else { 2u64 }
+    while i < args.len() {
+        if i+1 >= args.len() || seen.contains(args[i]) { fail .Configuration }
+        seen.push(args[i].clone())
+        let v = args[i+1]
+        if args[i] == "--database" && v.starts_with("mongo:") {
+            result.uri = local_uri(v[6..v.len()])?
+        } else if server && args[i] == "--port" {
+            result.port = std.num.parse_u16(v) ?? fail vamp_mongodb.Error.Configuration
+        } else if server && args[i] == "--workers" {
+            result.workers = std.num.parse_u64(v) ?? fail vamp_mongodb.Error.Configuration
+        } else { fail .Configuration }
+        i += 2
+    }
+    if result.uri.is_empty() || result.workers == 0 || result.workers > 4 { fail .Configuration }
+    move result
+}
+
+// A primary can be visible in hello before it accepts the first majority
+// read or index operation. Retry idempotent setup and aborted transactions
+// only. UnknownCommit always returns to the operator for reconciliation.
+priv fn prepare_replica(uri: str) -> (u64, str)
+    needs { BuildInfo, vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Clock } fails { vamp_mongodb.Error } {
+    let deadline = std.sys.Clock.now() + 6_000_000_000
+    loop {
+        try {
+            provide { vamp_mongodb.Checkout(false) } { inspect_replica()? }
+            let version = std.json.encode(server_version(uri)?)
+            let applied = prepare()?
+            return (applied, version)
+        } catch {
+            err => {
+                if std.sys.Clock.now() >= deadline { fail err }
+                match err {
+                    .Configuration | .Connection | .Read | .Write | .Transaction | .Busy =>
+                        std.time.sleep(std.time.millis(100)),
+                    _ => fail err,
+                }
+            },
+        }
+    }
+}
+
+priv fn run(options: HttpOptions, signals: std.sys.SignalWatcher) -> u8
+    needs { BuildInfo, vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Fs, std.sys.Clock, std.sys.Random,
+            std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { vamp_mongodb.Error, std.sys.IoError, http.RouteConflict } {
+    if options.command == "prepare" {
+        let (applied, version) = prepare_replica(options.uri)?
+        if RACE_BUILD { seed_room(0)? }
+        std.sys.Stdio.write_out_no_sigpipe("{\"provider\":\"mongodb\",\"applied\":$applied,\"version\":$version}\n")?
+        return 0
+    }
+    provide { vamp_mongodb.Checkout(false) } {
+        inspect_replica()?
+        require_fixture()?
+        if RACE_BUILD { require_race_slots()? }
+    }
+    if options.command == "verify" {
+        provide { vamp_mongodb.Checkout(true) } {
+            if RACE_BUILD { verify_race()? } else { verify_journey()? }
+            vamp_mongodb.Session.commit()?
+        }
+        std.sys.Stdio.write_out_no_sigpipe("{\"provider\":\"mongodb\",\"verified\":true}\n")?
+        return 0
+    }
+    serve(options, signals)?
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let options = http_options(std.os.args()) ?? return 2
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live,
+              std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Signals.Live, std.tasks.PoolTasks, vamp_mongodb.Native, BuildInfo } {
+        // Driver monitoring threads inherit this signal mask.
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { let _ = try signals.close() }
+        vamp_mongodb.initialize()
+        defer vamp_mongodb.shutdown()
+        try {
+            provide { vamp_mongodb.Pooled(options.uri, DATABASE, options.workers.to_u32()) } {
+                run(options, signals)?
+            }
+        } catch {
+            vamp_mongodb.Error.Configuration | vamp_mongodb.Error.Connection => {
+                std.sys.Stdio.write_err_bytes_no_sigpipe("Fangmates requires a ready local MongoDB 8.0 replica.\n")?
+                1
+            },
+            vamp_mongodb.Error.Document => {
+                std.sys.Stdio.write_err_bytes_no_sigpipe("The MongoDB fixture or stored journey does not match the expected state.\n")?
+                1
+            },
+            vamp_mongodb.Error.UnknownCommit => {
+                std.sys.Stdio.write_err_bytes_no_sigpipe("Unknown commit result. Check the stored fixture before retrying.\n")?
+                1
+            },
+            _ => {
+                std.sys.Stdio.write_err_bytes_no_sigpipe("Fangmates MongoDB command failed. Check the fixture and request.\n")?
+                1
+            },
+        }
+    }
+}

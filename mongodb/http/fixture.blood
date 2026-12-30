@@ -1,0 +1,104 @@
+namespace fangmates_mongo
+
+@derive(std.Json, Eq, Copy)
+priv struct Fixture { version: i64, seed: i64 }
+
+priv fn inspect_replica() needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let info = vamp_mongodb.Session.info()?
+    if info.replica != "vamp_preflight" || info.hosts != ["127.0.0.1:27017"] ||
+       info.primary != info.hosts[0] || info.wire_version != 25 || !info.majority || !info.journal ||
+       info.retry_writes || info.read_level != "majority" { fail .Configuration }
+}
+
+priv fn profiles() -> Vec<Profile> needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    rows<Profile>("members", json("{}")?, [.{field: "id"}], 0, 4)?
+}
+
+priv fn require_fixture() needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let expected = Fixture { version: 1, seed: 1 }
+    if record<Fixture>("fixtures", "F03")? != .Some(expected) || profiles()? != cast() { fail .Document }
+}
+
+priv fn prepare() -> u64 needs { vamp_mongodb.Clients, vamp_mongodb.Native } fails { vamp_mongodb.Error } {
+    provide { vamp_mongodb.Checkout(false) } {
+        inspect_replica()?
+        install_indexes()?
+        vamp_mongodb.Session.index("visitors", "room", [.{field: "room_id"}], true)?
+        vamp_mongodb.Session.index("visitors", "expiry", [.{field: "expires"}], false)?
+    }
+    provide { vamp_mongodb.Checkout(true) } {
+        let applied = 0u64
+        if vamp_mongodb.Session.get("fixtures", "F03")? is .None {
+            for profile in cast() {
+                vamp_mongodb.Session.insert("members", "${profile.id}", value(profile)?)?
+            }
+            vamp_mongodb.Session.insert("fixtures", "F03", value(Fixture { version: 1, seed: 1 })?)?
+            applied = 1
+        }
+        require_fixture()?
+        vamp_mongodb.Session.commit()?
+        applied
+    }
+}
+
+// Verify stored facts independently of the HTML and model decision helpers.
+// Run on the isolated comparison fixture before any other session joins.
+priv fn verify_journey() needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let sessions = rows<Visitor>("visitors", json("{}")?, [.{field: "room_id"}], 0, 2)?
+    if sessions.len() != 1 || sessions[0].actor != 11 || sessions[0].playing != 0 { fail .Document }
+    let room = sessions[0].room_id
+    let pairs = rows<Pair>("pairs", json("{}")?, [.{field: "lo"}, .{field: "hi"}], 0, 4)?
+    if pairs.len() != 3 || room <= 0 { fail .Document }
+    for row in pairs {
+        if row.room_id != room || row.blocked { fail .Document }
+    }
+    let match_row = pairs[0]
+    if match_row.lo != 11 || match_row.hi != 22 || match_row.lo_vote != 1 || match_row.hi_vote != 1 ||
+       !match_row.matched || match_row.lo_result || !match_row.hi_result || match_row.match_event != "Matched" ||
+       match_row.messages != 1 || pairs[1].lo != 11 || pairs[2].lo != 22 { fail .Document }
+    for i in 1u64..3 {
+        let row = pairs[i]
+        if row.hi != 33 || row.lo_vote != -1 || row.hi_vote != 0 || row.matched || row.messages != 0 ||
+           !row.match_event.is_empty() { fail .Document }
+    }
+    let all = rows<Letter>("messages", json("{}")?, [.{field: "id"}], 0, 2)?
+    if all.len() != 1 { fail .Document }
+    let note = all[0]
+    if note.room_id != room || note.lo != 11 || note.hi != 22 || note.id != 1 || note.author != 22 ||
+       note.event != "Message" || note.body != "Moonrise coffee" || note.nonce.len() != 48 { fail .Document }
+}
+
+priv fn require_race_slots() needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    for target in [22i64, 33] {
+        if slot(0, 11, target)? is .None { fail .Document }
+    }
+    if slot(0, 22, 33)? is .None { fail .Document }
+}
+
+// Independent cookies each own a different seat. Either like can win the race.
+priv fn verify_race() needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let playing = json(r#"{"value.playing":1}"#)?
+    let guests = rows<Visitor>("visitors", playing, [.{field: "seat"}], 0, 4)?
+    if guests.len() != 3 { fail .Document }
+    for i in 0u64..3 {
+        let v = guests[i]
+        let id = (i.to_i64() + 1) * 11
+        if v.seat != id || v.room_id <= 0 || record<i64>("seats", "$id")? != .Some(v.room_id) { fail .Document }
+    }
+    let filter = json(r#"{"value.room_id":0}"#)?
+    let pairs = rows<Pair>("pairs", filter, [.{field: "lo"}, .{field: "hi"}],0,4)?
+    if pairs.len() != 3 { fail .Document }
+    let row = pairs[0]
+    if row.lo != 11 || row.hi != 22 || row.lo_vote != 1 || row.hi_vote != 1 || !row.matched ||
+       row.blocked || row.lo_result == row.hi_result || row.match_event != "Matched" || row.messages != 1 { fail .Document }
+    for i in 1u64..3 {
+        let other = pairs[i]
+        if other.hi != 33 || other.matched || other.blocked || other.lo_vote != 0 || other.hi_vote != 0 ||
+           other.messages != 0 || !other.match_event.is_empty() { fail .Document }
+    }
+    let all = rows<Letter>("messages", filter, [.{field: "id"}],0,2)?
+    if all.len() != 1 { fail .Document }
+    let note = all[0]
+    if note.lo != 11 || note.hi != 22 || note.id != 1 || note.author != 11 ||
+       note.event != "Message" || note.body != HELLO || note.nonce.len() != 48 { fail .Document }
+}

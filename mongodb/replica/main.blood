@@ -39,8 +39,8 @@ priv fn loopback(text: str) -> u16 fails { std.sys.IoError } {
     port
 }
 
-priv fn test_replica(instance: str) -> u8
-    needs { Admin, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn test_replica(instance: str, signals: std.sys.SignalWatcher, hold: bool) -> u8
+    needs { Admin, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
     let port = loopback(docker(["port", instance.clone(), "27017/tcp"])?)?
     Admin.init()
     defer Admin.cleanup()
@@ -49,6 +49,11 @@ priv fn test_replica(instance: str) -> u8
         std.sys.Clock.sleep(std.time.millis(250))
     } else { false }
     if !started { fail std.sys.io(.Invalid, "replica set initiation") }
+    if hold {
+        std.sys.Stdio.write_out_no_sigpipe("Disposable replica on mongo:$port for 20 minutes. Press Ctrl+C to stop early.\n")?
+        let _ = std.sys.Signals.wait(signals, .Some(1_200_000_000_000))?
+        return 0
+    }
     let cmd = std.sys.command("blood")
     cmd.cwd = ".."
     cmd.args = ["test", "--frozen", "--engine", "native"]
@@ -61,18 +66,27 @@ priv fn test_replica(instance: str) -> u8
     }
     cmd.env = .Some(env)
     std.sys.Stdio.write_out("Testing disposable MongoDB 8.0 replica set at 127.0.0.1:$port\n")?
+    let model = std.sys.Process.run_status(cmd)?
+    if model.status != .Code(0) { return 1 }
+    cmd.cwd = "../.."
+    cmd.args = ["run", "mongodb/http/build/main.blood", "--", "--test"]
+    cmd.timeout_ns = 480_000_000_000
     let result = std.sys.Process.run_status(cmd)?
     if result.status is .Code { code } { return code }
     1
 }
 
-pub fn main() -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio }
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Signals }
     fails { std.sys.IoError } {
+    let args = std.os.args()
+    if !args.is_empty() && args != ["--hold"] { return 2 }
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer { let _ = try signals.close() }
     let instance = docker(["run", "--rm", "-d", "--pull=never",
         "--tmpfs", "/data/db:rw,size=1024m", "--tmpfs", "/data/configdb:rw,size=256m",
         "-p", "127.0.0.1::27017", "mongo:8.0", "--wiredTigerCacheSizeGB", "0.25",
         "--replSet", "vamp_preflight"])?
-    let result = provide { Admin } { try test_replica(instance) }
+    let result = provide { Admin } { try test_replica(instance, signals, !args.is_empty()) }
     let _ = docker(["stop", instance])?
     result?
 }

@@ -1,0 +1,111 @@
+namespace fangmates_mongo
+
+priv struct Endpoint { method: http.Method, path: str, action: str }
+
+priv fn routes() -> Vec<Endpoint> {
+    [
+        .{ method: .Get, path: "/up", action: "up" },
+        .{ method: .Get, path: "/ready", action: "ready" },
+        .{ method: .Get, path: "/assets/vamp.css", action: "stylesheet" },
+        .{ method: .Get, path: "/assets/{file}", action: "asset" },
+        .{ method: .Get, path: "/", action: "discover" },
+        .{ method: .Get, path: "/matches", action: "matches" },
+        .{ method: .Get, path: "/matches/{other}", action: "conversation" },
+        .{ method: .Post, path: "/decisions", action: "decide" },
+        .{ method: .Post, path: "/matches/{other}/messages", action: "send" },
+        .{ method: .Post, path: "/matches/{other}/block", action: "block" },
+        .{ method: .Post, path: "/actor", action: "actor" },
+        .{ method: .Post, path: "/reset", action: "reset" },
+        .{ method: .Post, path: "/join", action: "join" },
+        .{ method: .Post, path: "/leave", action: "leave" },
+    ]
+}
+
+priv struct AppConfig {
+    host: str = "localhost"
+    endpoints: Vec<Endpoint>
+    assets: vamp_server.AssetBundle = vamp_server.AssetBundle.empty()
+    workers: bool = false
+    // The isolated race fixture admits the three seeded seats. The demo
+    // executable keeps shared play closed until moderation is available.
+    shared: bool = false
+}
+
+priv fn ready() -> bool needs { vamp_mongodb.Clients, vamp_mongodb.Native } fails { vamp_mongodb.Error } {
+    provide { vamp_mongodb.Checkout(false) } {
+        inspect_replica()?
+        require_fixture()?
+        if RACE_BUILD { require_race_slots()? }
+        true
+    }
+}
+
+priv fn response(req: http.Request, config: AppConfig)
+    -> http.Response needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Clock, std.sys.Random } {
+    if http.unmatched_response(req) is .Some(out) { return out }
+    let id = req.route_id.to_u64()
+    if id == 0 || id > config.endpoints.len() { return http.Response.status(404) }
+    let action = config.endpoints[id-1].action
+    if action == "up" { return http.Response.empty(200) }
+    if action == "ready" { return http.Response.empty(if ready() ?? false { 200 } else { 503 }) }
+    if action == "asset" { return vamp_server.asset_response(config.assets, req.param(0) ?? "") }
+    if action == "stylesheet" {
+        return http.Response.text(200, config.assets.stylesheet.clone()).with_header("Content-Type", "text/css; charset=utf-8")
+    }
+    dating_action(req, config.host, action, config.shared)
+        .with_header("Cache-Control", "no-store")
+        .with_header("X-Frame-Options", "DENY")
+        .with_header("Referrer-Policy", "no-referrer")
+}
+
+priv fn dispatch(req: http.Request, config: AppConfig)
+    -> http.Response needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Clock, std.sys.Random } {
+    let phase = vamp_web.enter([.RequestId, .Headers, .Errors, .BodyLimit], std.perf.now_ns(), req.body_bytes().len())
+    if phase.rejected is .Some(code) { return vamp_server.finish_request(phase, .Ok(http.Response.status(code))) }
+    vamp_server.finish_request(phase, .Ok(response(req, config)))
+}
+
+priv layer Application(config: AppConfig): http.App
+    needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Clock, std.sys.Random } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        for i in 0..config.endpoints.len() {
+            let row = config.endpoints[i]
+            let policy = http.RoutePolicy {}
+            if row.method == .Post { policy.max_body = .Some(vamp_web.MAX_FORM_BYTES) }
+            if config.workers && row.action != "up" && row.action != "asset" && row.action != "stylesheet" {
+                policy.body_plan = .Worker {}
+            }
+            router.add(row.method, row.path, (i + 1).to_u32(), policy)?
+        }
+    }
+    fn handle(mut req: http.Request) -> http.Response { dispatch(req, config) }
+}
+
+priv layer Worker(config: AppConfig): http.WorkerHandler
+    needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Clock, std.sys.Random } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.cancelled { return .Reply(http.Response.status(503)) }
+        let result = dispatch(req, config)
+        req.rx.zeroize()
+        .Reply(move result)
+    }
+}
+
+priv fn serve(options: HttpOptions, signals: std.sys.SignalWatcher)
+    needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Fs, std.sys.Clock, std.sys.Random,
+            std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let assets = vamp_server.load_assets(".", false)?
+    let limits = vamp_web.ServerLimits { workers: options.workers }
+    let pool = http.WorkerPool.new(.{workers: limits.workers, offload: .{max_in_flight: limits.max_in_flight}})
+        ?? fail std.sys.io(.Invalid, "workers")
+    defer pool.release()
+    let (server, handle) = vamp_server.bind(.{port: options.port, drain_ms: limits.drain_ms})?
+    defer handle.release()
+    let config = AppConfig { host: "127.0.0.1:${handle.port()}", endpoints: routes(), workers: true, shared: RACE_BUILD, assets }
+    let profile = vamp_web.Profile { environment: .Development }
+    provide { Application(config), http.Exchange.FromApp, vamp_server.Guarded(profile), Worker(config),
+              http.SseHub.None, http.Ticker.None, http.PipeLane.None } {
+        vamp_server.serve_workers(move server, signals, pool, .Some(limits))?
+    }
+}

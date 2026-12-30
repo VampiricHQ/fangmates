@@ -49,7 +49,7 @@ priv fn boot_options(args: [str], mysql: bool = false) -> BootOptions fails { Us
         let value = args[i]
         i += 1
         if flag == "--database" && database.is_empty() {
-            if mysql != value.starts_with("mysql:") { fail Usage {} }
+            if value.starts_with("mongo:") || mysql != value.starts_with("mysql:") { fail Usage {} }
             if value.trim() != value || value.trim().is_empty() || value.starts_with("--") { fail Usage {} }
             if vamp_hemocortex.selected(value) { let _ = vamp_hemocortex.target(value) ?? fail Usage {} }
             database = value.clone()

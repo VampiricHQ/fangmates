@@ -1,6 +1,6 @@
 namespace fangmates_mongo
 
-@derive(std.Json)
+@derive(std.Json, Eq)
 pub struct Profile {
     id: i64, name: str, age: i64, home: str, bio: str, interest: str, first_date: str
 }
@@ -40,21 +40,27 @@ priv fn cast() -> Vec<Profile> {
 
 pub fn seed_room(room: i64) needs { vamp_mongodb.Clients, vamp_mongodb.Native } fails { vamp_mongodb.Error } {
     if room < 0 { fail .InvalidKey }
-    let members = cast()
     provide { vamp_mongodb.Checkout(true) } {
-        for profile in members {
-            let lo = profile.id
-            vamp_mongodb.Session.put("members", "$lo", value(profile)?)?
-            for other in members {
-                let hi = other.id
-                if lo >= hi { continue }
-                let key = "$room:$lo:$hi"
-                if vamp_mongodb.Session.get("pairs", key)? is .None {
-                    vamp_mongodb.Session.insert("pairs", key, value(Pair { room_id: room, lo, hi })?)?
-                }
+        for profile in cast() {
+            vamp_mongodb.Session.put("members", "${profile.id}", value(profile)?)?
+        }
+        fill_room(room)?
+        vamp_mongodb.Session.commit()?
+    }
+}
+
+priv fn fill_room(room: i64) needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let members = cast()
+    for profile in members {
+        let lo = profile.id
+        for other in members {
+            let hi = other.id
+            if lo >= hi { continue }
+            let key = "$room:$lo:$hi"
+            if vamp_mongodb.Session.get("pairs", key)? is .None {
+                vamp_mongodb.Session.insert("pairs", key, value(Pair { room_id: room, lo, hi })?)?
             }
         }
-        vamp_mongodb.Session.commit()?
     }
 }
 
@@ -145,22 +151,29 @@ priv fn valid_letter(nonce: str, body: str) -> bool {
 pub fn send_letter(room: i64, actor: i64, target: i64, nonce: str, body: str)
     -> Option<i64> needs { vamp_mongodb.Clients, vamp_mongodb.Native } fails { vamp_mongodb.Error } {
     provide { vamp_mongodb.Checkout(true) } {
-        let row = slot(room, actor, target)? ?? return .None
-        if !row.matched || row.blocked { return .None }
-        if !valid_letter(nonce, body) { fail .InvalidKey }
-        let key = "$room:$actor:$nonce"
-        if record<Letter>("messages", key)? is .Some(previous) {
-            if previous.lo != row.lo || previous.hi != row.hi || previous.body != body { fail .InvalidKey }
-            return .Some(previous.id)
-        }
-        if row.messages >= 50 { fail .Write }
-        let id = row.messages + 1
-        let message = Letter { room_id: room, lo: row.lo, hi: row.hi, id, author: actor,
-            nonce: nonce.clone(), body: body.clone(), event: "Message" }
-        vamp_mongodb.Session.insert("messages", key, value(message)?)?
-        let change = json(r#"{"$inc":{"value.messages":1}}"#)?
-        vamp_mongodb.Session.update_one("pairs", "$room:${row.lo}:${row.hi}", json("{}")?, change)?
-        vamp_mongodb.Session.commit()?
-        .Some(id)
+        let result = stage_letter(room, actor, target, nonce, body)?
+        if result.is_some() { vamp_mongodb.Session.commit()? }
+        result
     }
+}
+
+// The HTTP controller includes the visitor proof and pair in this transaction.
+priv fn stage_letter(room: i64, actor: i64, target: i64, nonce: str, body: str)
+    -> Option<i64> needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let row = slot(room, actor, target)? ?? return .None
+    if !row.matched || row.blocked { return .None }
+    if !valid_letter(nonce, body) { fail .InvalidKey }
+    let key = "$room:$actor:$nonce"
+    if record<Letter>("messages", key)? is .Some(previous) {
+        if previous.lo != row.lo || previous.hi != row.hi || previous.body != body { fail .InvalidKey }
+        return .Some(previous.id)
+    }
+    if row.messages >= 50 { fail .InvalidKey }
+    let id = row.messages + 1
+    let message = Letter { room_id: room, lo: row.lo, hi: row.hi, id, author: actor,
+        nonce: nonce.clone(), body: body.clone(), event: "Message" }
+    vamp_mongodb.Session.insert("messages", key, value(message)?)?
+    let change = json(r#"{"$inc":{"value.messages":1}}"#)?
+    vamp_mongodb.Session.update_one("pairs", "$room:${row.lo}:${row.hi}", json("{}")?, change)?
+    .Some(id)
 }

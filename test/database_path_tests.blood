@@ -7,3 +7,8 @@ test "database paths keep internal spaces and refuse accidental padding" {
         assert (try boot_options(["db", "status", "--database", name.clone()])) is .Err(_)
     }
 }
+
+test "the SQL commands reject a MongoDB selector instead of opening a file" {
+    assert (try boot_options(["db", "prepare", "--database", "mongo:27123"])) is .Err(_)
+    assert (try boot_options(["server", "--database", "mongo:27123"])) is .Err(_)
+}

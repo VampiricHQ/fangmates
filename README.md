@@ -1,7 +1,5 @@
 # Fangmates
 
-[MongoDB model and native replica tests](mongodb/README.md) run separately from the SQL server. See the [shared playground guide](PLAYGROUND.md) for moderation and limits.
-
 A vampire dating demo built in Blood with [Vampiric Web](https://github.com/maplepreneur/vampiric-web).
 Play both sides of a match, exchange notes and check what a third character can see.
 Every profile is fictional and adult. Use invented details only.
@@ -9,10 +7,15 @@ Every profile is fictional and adult. Use invented details only.
 Run the same app with **SQLite**, [PostgreSQL](POSTGRES.md), **embedded Hemocortex** or a **standalone
 Hemocortex server** on loopback. This is a reference workflow for the
 [Hemocortex comparison](https://github.com/maplepreneur/hemocortex).
-The other database configurations, live public service and performance results are pending.
-
 [MySQL 8.4](MYSQL.md) is available through the optional comparison executable.
-It also supports the existing database modes. The standard app keeps SQLite as its default.
+It also supports the existing SQL modes. The standard app keeps SQLite as its default.
+
+The separate [MongoDB 8.0 server](mongodb/README.md#run-the-private-http-demo)
+uses the same HTML forms and native MongoDB transactions. Its private demo
+runs on a disposable loopback replica. The [supervised shared playground](PLAYGROUND.md)
+is available in the SQL servers. See [database coverage](docs/compatibility.md)
+for the commands and limitations of all six configurations. Public hosting
+and scored application benchmarks are pending.
 
 ## Run locally
 

@@ -1,0 +1,185 @@
+namespace fangmates_mongo
+priv const EPOCH: i64 = 1735689600
+
+test "Mongo HTTP accepts only an explicit loopback replica target and a bounded worker count" {
+    let server = http_options(["server","--database","mongo:27111","--port","0","--workers","2"])?
+    assert server.port == 0 && server.workers == 2 && server.uri == local_uri("27111")?
+    for invalid in ["sqlite:db", "mongo:0", "mongo:02123", "mongo:65536", "mongo:27017/foo", "mongo:127.0.0.1:27111"] {
+        assert (try http_options(["db","prepare","--database",invalid.clone()])) is .Err(.Configuration)
+    }
+    assert (try http_options(["server","--database","mongo:27111","--workers","0"])) is .Err(.Configuration)
+}
+
+priv fn visit_private() -> VisitorJar needs { http.App, std.r#test.Asserts } {
+    let jar = new_jar()
+    let home = read_page(jar, "/")
+    assert home.contains("Private sandbox") && home.contains("Ren") && !home.contains("action=\"/join\"")
+    let pass = rendered(home, "/decisions", "choice", "pass")
+    assert pass.fields.contains("&target=33&")
+    let self_like = Submission { path: pass.path.clone(), fields: pass.fields.replace("target=33&choice=pass", "target=11&choice=like") }
+    let _ = follow(jar, self_like, 422)
+    let sol = follow(jar, pass)
+    let love = rendered(sol, "/decisions", "choice", "like")
+    assert love.fields.contains("&target=22&")
+    let single = follow(jar, love)
+    let _ = follow(jar, love)
+    let _ = follow(jar, rendered(sol, "/decisions", "choice", "pass"), 422)
+    let _ = read_page(jar, "/matches/22", 404)
+    let sol_home = follow(jar, rendered(single, "/actor", "actor", "22"))
+    let _ = follow(jar, love, 403)
+    let mira = follow(jar, rendered(sol_home, "/decisions", "choice", "pass"))
+    let chat = follow(jar, rendered(mira, "/decisions", "choice", "like"))
+    let note = rendered(chat, "/matches/11/messages", "", "", "Moonrise coffee")
+    for _ in 0..2 { assert follow(jar, note).count("Moonrise coffee") == 1 }
+    let _ = follow(jar, rendered(chat, "/matches/11/messages", "", "", "Changed"), 422)
+    let _ = follow(jar, rendered(chat, "/actor", "actor", "11"))
+    jar
+}
+
+priv fn private_replay(jar: VisitorJar) needs { http.App, std.r#test.Asserts } {
+    let chat = read_page(jar, "/matches/22")
+    assert chat.count("Moonrise coffee") == 1
+    let ren = follow(jar, rendered(chat, "/actor", "actor", "33"))
+    let _ = read_page(jar, "/matches/11", 404)
+    let _ = read_page(jar, "/matches/22", 404)
+    let headers = "Origin: http://localhost\r\nCookie: ${jar.cookie}\r\nContent-Type: application/x-www-form-urlencoded"
+    let token = rendered(ren, "/reset").fields
+    let saved = rendered(chat, "/matches/22/messages", "", "", "Intrusion")
+    let nonce = saved.fields.split("&nonce=")[1].split("&")[0].clone()
+    assert nonce.len() == 48
+    let spoof = "$token&nonce=$nonce&body=intrusion"
+    for target in [11i64, 22] {
+        assert http.call(.Post, "/matches/$target/messages", headers, spoof).status == 404
+    }
+    let _ = follow(jar, rendered(ren, "/actor", "actor", "11"))
+}
+
+priv fn isolate(jar: VisitorJar) needs { http.App, std.r#test.Asserts } {
+    let stranger = new_jar()
+    assert stranger.cookie != jar.cookie
+    let original = read_page(jar, "/matches/22")
+    let reset = rendered(original, "/reset")
+    let _ = follow(stranger, reset, 403)
+    let _ = read_page(stranger, "/matches/22", 404)
+    let headers = "Origin: http://elsewhere\r\nCookie: ${jar.cookie}\r\nContent-Type: application/x-www-form-urlencoded"
+    assert http.call(.Post, "/reset", headers, reset.fields).status == 403
+    let forged = reset.clone()
+    forged.fields.push("&token=forged")
+    let _ = follow(jar, forged, 403)
+    let _ = follow(stranger, rendered(read_page(stranger, "/"), "/reset"))
+    assert read_page(jar, "/matches/22").count("Moonrise coffee") == 1
+    let _ = follow(jar, rendered(original, "/matches/22/block"))
+    let _ = read_page(jar, "/matches/22", 404)
+    let _ = follow(jar, rendered(original, "/matches/22/messages", "", "", "After block"), 404)
+    let _ = follow(jar, reset)
+    let _ = follow(jar, reset, 403)
+    assert read_page(jar, "/matches").contains("No matches yet")
+    assert rendered(read_page(jar, "/"), "/decisions", "choice", "pass").fields.contains("&target=33&")
+}
+
+priv struct Participant { jar: VisitorJar, like: Submission }
+
+priv fn enter(name: str, target: i64) -> Participant needs { http.App, std.r#test.Asserts } {
+    let jar = new_jar()
+    let home = follow(jar, rendered(read_page(jar, "/"), "/join"))
+    assert home.contains("playing as <strong>$name</strong>")
+    let like = rendered(home, "/decisions", "choice", "like")
+    assert like.fields.contains("&target=$target&")
+    Participant { jar, like }
+}
+
+priv fn race_request(person: Participant, ready: std.sync.Channel<bool>, go: std.sync.Channel<bool>)
+    -> str needs { vamp_mongodb.Native, vamp_mongodb.Clients, std.sys.Random, std.sys.Clock } fails { vamp_mongodb.Error } {
+    provide { Application(.{ endpoints: routes(), shared: true }) } {
+        let _ = ready.send(true)
+        if !(go.recv_timeout(5_000_000_000) is .Ok(true)) { fail .Busy }
+        let headers = "Origin: http://localhost\r\nCookie: ${person.jar.cookie}\r\nContent-Type: application/x-www-form-urlencoded"
+        let response = http.call(.Post, person.like.path, headers, person.like.fields)
+        if response.status != 303 { fail .Write }
+        response.header("Location") ?? fail vamp_mongodb.Error.Document
+    }
+}
+
+priv fn race_forms() needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Random, std.sys.Clock,
+    std.tasks.Tasks, std.r#test.Asserts } fails { vamp_mongodb.Error } {
+    seed_room(0)?
+    provide { vamp_mongodb.Checkout(false) } {
+        require_race_slots()?
+        assert (try verify_race()) is .Err(.Document)
+    }
+    provide { Application(.{ endpoints: routes(), shared: true }) } {
+        let mira = enter("Mira", 22)
+        let sol = enter("Sol", 11)
+        let ren = enter("Ren", 11)
+        let ready = std.sync.Channel.new<bool>(2)
+        let go = std.sync.Channel.new<bool>(2)
+        defer ready.release()
+        defer go.release()
+        scope {
+            let left = fork { race_request(mira, ready, go) ?? "" }
+            let right = fork { race_request(sol, ready, go) ?? "" }
+            let a = ready.recv_timeout(5_000_000_000)
+            let b = ready.recv_timeout(5_000_000_000)
+            let _ = go.send(true)
+            let _ = go.send(true)
+            let first = std.tasks.Task.join_ok(move left)
+            let second = std.tasks.Task.join_ok(move right)
+            assert a is .Ok(true) && b is .Ok(true)
+            assert (first == "/" && second == "/matches/11") || (second == "/" && first == "/matches/22")
+        }
+        let chat = follow(mira.jar, mira.like)
+        assert chat.contains("Send the first note") && follow(sol.jar, sol.like).contains("Send the first note")
+        let message = rendered(chat, "/matches/22/messages", "", "", HELLO)
+        let delivery = Participant { jar: mira.jar.clone(), like: message.clone() }
+        scope {
+            let left = fork { race_request(delivery, ready, go) ?? "" }
+            let right = fork { race_request(delivery, ready, go) ?? "" }
+            let a = ready.recv_timeout(5_000_000_000)
+            let b = ready.recv_timeout(5_000_000_000)
+            let _ = go.send(true)
+            let _ = go.send(true)
+            let first = std.tasks.Task.join_ok(move left)
+            let second = std.tasks.Task.join_ok(move right)
+            assert a is .Ok(true) && b is .Ok(true)
+            assert first == "/matches/22" && second == first
+        }
+        assert follow(mira.jar, message).count("<p>$HELLO</p>") == 1
+        assert read_page(sol.jar, "/matches/11").count("<p>$HELLO</p>") == 1
+        let _ = read_page(ren.jar, "/matches/11", 404)
+        provide { vamp_mongodb.Checkout(false) } {
+            let row = slot(0, 11, 22)? ?? fail vamp_mongodb.Error.Document
+            assert row.matched && row.lo_vote == 1 && row.hi_vote == 1 && row.messages == 1
+            let all = rows<Pair>("pairs", json(r#"{"value.room_id":0,"value.matched":true}"#)?, [.{field:"lo"}],0,2)?
+            assert all.len() == 1
+            verify_race()?
+        }
+    }
+}
+
+@timeout(ms: 60_000)
+test "MongoDB HTTP commits real browser journeys and reconciles concurrent reciprocal forms" {
+    provide { std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, std.tasks.PoolTasks, vamp_mongodb.Native } {
+        if std.sys.Env.var("VAMP_TEST_MONGO_PORT") is .None {
+            std.r#test.skip("requires the disposable replica launcher")
+        }
+        let port = std.sys.Env.var("VAMP_TEST_MONGO_PORT") ?? ""
+        let uri = local_uri(port)?
+        let database = "fangmates_http_${std.enc.hex_str(std.sys.Random.bytes(12)?)}"
+        vamp_mongodb.initialize()
+        defer vamp_mongodb.shutdown()
+        let jar = provide { vamp_mongodb.Pooled(uri, database, 2), Application(.{ endpoints: routes() }) } {
+            assert (try ready()) is .Err
+            assert prepare()? == 1 && prepare()? == 0 && ready()?
+            provide { vamp_mongodb.Checkout(false) } { assert (try verify_journey()) is .Err(.Document) }
+            visit_private()
+        }
+        provide { vamp_mongodb.Pooled(uri, database, 2) } {
+            provide { Application(.{ endpoints: routes() }) } {
+                private_replay(jar)
+                provide { vamp_mongodb.Checkout(false) } { verify_journey()? }
+                isolate(jar)
+            }
+            race_forms()?
+        }
+    }
+}

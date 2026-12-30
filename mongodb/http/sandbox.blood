@@ -1,0 +1,112 @@
+namespace fangmates_mongo
+
+priv const SESSION_SECONDS: i64 = 86400
+priv const FIXTURE_SECONDS: i64 = 43200
+priv const HELLO: str = "Midnight coffee?"
+priv const YES: str = "Meet me under the clock tower."
+priv const LATER: str = "Perhaps another moon."
+
+@derive(std.Json)
+priv struct Visitor {
+    handle: str, token: str, room_id: i64,
+    actor: i64 = 11, revision: i64 = 0, generation: i64 = 1,
+    expires: i64, deadline: i64,
+    playing: i64 = 0, seat: i64 = 0
+}
+
+@derive(std.Json, Copy)
+priv struct Rooms { last: i64, active: i64 }
+
+@derive(Copy)
+priv struct DemoCycle { generation: i64, deadline: i64 }
+
+priv fn cycle_caption(cycle: DemoCycle) -> html.Html {
+    let time = std.time.format_rfc3339(.{ ns: cycle.deadline * 1_000_000_000 })
+    html"""
+        <p class="reset-time">Next reset <time datetime="$time">$time</time> · generation ${cycle.generation}.
+          Clears your private choices, matches and notes for all three characters.</p>
+        """
+}
+
+priv fn current_room(v: Visitor) -> i64 { if v.playing == 1 { 0 } else { v.room_id } }
+priv fn current_member(v: Visitor) -> i64 { if v.playing == 1 { v.seat } else { v.actor } }
+priv fn member(id: i64) -> bool { id == 11 || id == 22 || id == 33 }
+
+priv fn ticket() -> str needs { std.sys.Random } fails { vamp_mongodb.Error } {
+    std.enc.hex_str(std.sys.Random.bytes(24) ?? fail vamp_mongodb.Error.Configuration)
+}
+
+priv fn fresh(handle: str, now: i64) -> Visitor needs { vamp_mongodb.Session, std.sys.Random } fails { vamp_mongodb.Error } {
+    let rooms = record<Rooms>("fixtures", "rooms")? ?? Rooms { last: 0, active: 0 }
+    if rooms.active >= 512 { fail .Busy }
+    rooms.last += 1
+    rooms.active += 1
+    let v = Visitor { handle: handle.clone(), token: ticket()?, room_id: rooms.last,
+        expires: now + SESSION_SECONDS, deadline: now + FIXTURE_SECONDS }
+    vamp_mongodb.Session.put("fixtures", "rooms", value(rooms)?)?
+    vamp_mongodb.Session.insert("visitors", handle, value(v)?)?
+    fill_room(v.room_id)?
+    move v
+}
+
+priv fn clear_private(room: i64) needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    if room <= 0 { fail .Document }
+    let filter = json("{\"value.room_id\":$room}")?
+    // Three possible matches with at most 50 messages each.
+    for _ in 0..2 {
+        let notes = rows<Letter>("messages", filter, [.{field: "author"}, .{field: "nonce"}], 0, 100)?
+        for note in notes {
+            vamp_mongodb.Session.delete("messages", "$room:${note.author}:${note.nonce}")?
+        }
+        if notes.len() < 100 { break }
+    }
+    for key in ["11:22","11:33","22:33"] { vamp_mongodb.Session.delete("pairs", "$room:$key")? }
+}
+
+priv fn renew(mut v: Visitor) needs { vamp_mongodb.Session, std.sys.Random } fails { vamp_mongodb.Error } {
+    clear_private(v.room_id)?
+    fill_room(v.room_id)?
+    v.actor = 11
+    v.generation += 1
+    v.token = ticket()?
+}
+
+// A bounded sweep avoids an unbounded write transaction after a quiet night.
+// Expired credentials are also rejected directly on every request.
+priv fn retire(now: i64) needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let filter = json("{\"value.expires\":{\"$$lte\":$now}}")?
+    let expired = rows<Visitor>("visitors", filter, [.{field: "expires"}], 0, 4)?
+    if expired.is_empty() { return }
+    let rooms = record<Rooms>("fixtures", "rooms")? ?? fail vamp_mongodb.Error.Document
+    for v in expired {
+        clear_private(v.room_id)?
+        vamp_mongodb.Session.delete("visitors", v.handle)?
+        rooms.active -= 1
+    }
+    vamp_mongodb.Session.put("fixtures", "rooms", value(rooms)?)?
+}
+
+priv fn lookup(key: str, now: i64) -> Option<Visitor>
+    needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    if key.len() != 48 || !std.enc.is_lower_hex(key) { return .None }
+    let visitor = record<Visitor>("visitors", key)? ?? return .None
+    if visitor.expires <= now { return .None }
+    if visitor.handle != key || !member(visitor.actor) || visitor.room_id <= 0 ||
+       visitor.token.len() != 48 || visitor.expires < visitor.deadline ||
+       (visitor.playing != 0 && (visitor.playing != 1 || !member(visitor.seat))) { fail .Document }
+    .Some(visitor)
+}
+
+priv fn arrive(key: str, now: i64) -> Visitor
+    needs { vamp_mongodb.Session, std.sys.Random } fails { vamp_mongodb.Error } {
+    if lookup(key, now)? is .Some(v) {
+        if v.deadline <= now {
+            renew(mut v)?
+            v.deadline = v.expires
+            vamp_mongodb.Session.put("visitors", key, value(v)?)?
+        }
+        return v
+    }
+    retire(now)?
+    fresh(ticket()?, now)?
+}

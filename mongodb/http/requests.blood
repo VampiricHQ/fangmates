@@ -1,0 +1,174 @@
+namespace fangmates_mongo
+
+priv fn session_key(cookies: str) -> str {
+    let found = ""
+    for crumb in cookies.split(";") {
+        let entry = crumb.trim().split_once("=") ?? continue
+        if entry.before != "fangmates" { continue }
+        if !found.is_empty() || entry.after.len() != 48 || !std.enc.is_lower_hex(entry.after) { return "" }
+        found = entry.after.clone()
+    }
+    found
+}
+
+priv fn redirect(path: str) -> http.Response {
+    http.Response.empty(303).with_header("Location", path)
+}
+
+priv fn form_fields(req: http.Request, expected: [str]) -> Vec<str> fails { vamp_mongodb.Error } {
+    let body = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? fail vamp_mongodb.Error.InvalidKey
+    let pairs = http.parse_query_pairs(body) ?? fail vamp_mongodb.Error.InvalidKey
+    vamp_web.checked_fields(pairs, expected) ?? fail vamp_mongodb.Error.InvalidKey
+}
+
+priv fn partners(room: i64, actor: i64, members: [Profile]) -> Vec<Profile>
+    needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let friends = Vec.new<Profile>()
+    for profile in members {
+        if actor == profile.id { continue }
+        let row = slot(room, actor, profile.id)? ?? fail vamp_mongodb.Error.Document
+        if row.matched && !row.blocked { friends.push(profile.clone()) }
+    }
+    friends
+}
+
+priv fn show_page(v: Visitor, action: str, req: http.Request, shared: bool)
+    -> http.Response needs { vamp_mongodb.Session, std.sys.Random } fails { vamp_mongodb.Error } {
+    let members = profiles()?
+    let cycle = DemoCycle { generation: v.generation, deadline: v.deadline }
+    if !shared && v.playing == 1 { return http.Response.html(200, leave_page(v, members, cycle)) }
+    let room = current_room(v)
+    let actor = current_member(v)
+    let friends = partners(room, actor, members)?
+    let content = if action == "conversation" {
+        let other = vamp_web.positive_id(req.param(0) ?? "") ?? return http.Response.status(404)
+        let messages = letters(room, actor, other)? ?? return http.Response.status(404)
+        chat_view(v, other, members, messages, ticket()?)
+    } else if action == "matches" {
+        matches_view(friends)
+    } else {
+        discover_view(v, discover(room, actor)?)
+    }
+    http.Response.html(200, layout(v, members, friends.len(), content, action, shared, cycle))
+}
+
+// Resolve an uncertain or repeated decision by its original direction.
+// A retry after the other side matched can now open the conversation.
+priv fn review(room: i64, actor: i64, target: i64, liked: bool, now: i64)
+    -> bool needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    if actor == target { fail .InvalidKey }
+    let row = slot(room, actor, target)? ?? fail vamp_mongodb.Error.Document
+    let vote = if actor == row.lo { row.lo_vote } else { row.hi_vote }
+    if vote != 0 {
+        if (vote == 1) != liked { fail .InvalidKey }
+        return row.matched && !row.blocked
+    }
+    decide(.{room_id: room, actor, target, liked, second: now})?
+}
+
+priv fn change(req: http.Request, mut v: Visitor, action: str, now: i64, shared: bool)
+    -> http.Response needs { vamp_mongodb.Session, std.sys.Random } fails { vamp_mongodb.Error } {
+    let actor = current_member(v)
+    let room = current_room(v)
+    if v.playing == 1 && !shared && action != "leave" { return http.Response.status(403) }
+    if action == "decide" {
+        let fields = form_fields(req, ["token","target","choice"])?
+        let other = std.num.parse_i64(fields[1]) ?? fail vamp_mongodb.Error.InvalidKey
+        if !member(other) { return http.Response.status(404) }
+        let liked = match fields[2] { "like" => true, "pass" => false, _ => fail vamp_mongodb.Error.InvalidKey }
+        if review(room, actor, other, liked, now)? { return redirect("/matches/$other") }
+        return redirect("/")
+    }
+    if action == "send" || action == "block" {
+        let target = vamp_web.positive_id(req.param(0) ?? "") ?? return http.Response.status(404)
+        if target == actor || !member(target) { return http.Response.status(404) }
+        if action == "block" {
+            let _ = form_fields(req, ["token"])?
+            if !block_match(room, actor, target)? { return http.Response.status(404) }
+            return redirect("/matches")
+        }
+        let fields = form_fields(req, ["token","nonce","body"])?
+        let body = fields[2].trim()
+        if v.playing == 1 && body != HELLO && body != YES && body != LATER { fail .InvalidKey }
+        if stage_letter(room, actor, target, fields[1], body)? is .None { return http.Response.status(404) }
+        return redirect("/matches/$target")
+    }
+    if action == "actor" {
+        let fields = form_fields(req, ["token","actor"])?
+        let next = std.num.parse_i64(fields[1]) ?? fail vamp_mongodb.Error.InvalidKey
+        if v.playing != 0 || !member(next) { fail .InvalidKey }
+        v.actor = next
+        v.token = ticket()?
+        return redirect("/")
+    }
+    let _ = form_fields(req, ["token"])?
+    if action == "reset" && v.playing == 0 { renew(mut v)?; return redirect("/") }
+    if action == "leave" && v.playing == 1 {
+        v.playing = 0
+        v.token = ticket()?
+        return redirect("/")
+    }
+    if action == "join" && shared && v.playing == 0 {
+        if v.seat == 0 {
+            let seat = for who in [11i64,22i64,33i64] {
+                if vamp_mongodb.Session.get("seats", "$who")? is .None { break who }
+            } else { fail vamp_mongodb.Error.Busy }
+            vamp_mongodb.Session.insert("seats", "$seat", value(v.room_id)?)?
+            v.seat = seat
+        }
+        v.playing = 1
+        v.token = ticket()?
+        return redirect("/")
+    }
+    http.Response.status(404)
+}
+
+priv fn request_once(req: http.Request, action: str, key: str, token: str, now: i64, shared: bool)
+    -> http.Response needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Random } fails { vamp_mongodb.Error } {
+    provide { vamp_mongodb.Checkout(true) } {
+        let response = if req.method() == .Post {
+            let visitor = lookup(key, now)? ?? return http.Response.status(403)
+            if visitor.deadline <= now || visitor.token != token { return http.Response.status(403) }
+            let result = change(req, mut visitor, action, now, shared)?
+            if result.status != 303 { return move result }
+            // Conflict with a concurrent actor switch, reset or expiry even
+            // when the mutation only changed a pair or message document.
+            visitor.revision += 1
+            vamp_mongodb.Session.put("visitors", key, value(visitor)?)?
+            move result
+        } else {
+            let visitor = arrive(key, now)?
+            let result = show_page(visitor, action, req, shared)?
+            if visitor.handle == key { move result } else {
+                result.with_header("Set-Cookie", "fangmates=${visitor.handle}; Path=/; HttpOnly; SameSite=Strict; Max-Age=$SESSION_SECONDS")
+            }
+        }
+        vamp_mongodb.Session.commit()?
+        move response
+    }
+}
+
+priv fn dating_action(req: http.Request, host: str, action: str, shared: bool)
+    -> http.Response needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Clock, std.sys.Random } {
+    let input = vamp_server.session_input(req, host, false) ?? return http.Response.status(403)
+    let key = session_key(input.cookie)
+    let token = if req.method() == .Post {
+        if input.origin != .Some(input.site.clone()) { return http.Response.status(403) }
+        input.form_token ?? return http.Response.status(403)
+    } else { "" }
+    for attempt in 0u64..5 {
+        let now = std.time.wall_ns() / 1_000_000_000
+        try {
+            return request_once(req, action, key, token, now, shared)?
+        } catch {
+            vamp_mongodb.Error.InvalidKey => return http.Response.status(422),
+            // An uncommitted write conflict aborts on checkout release.
+            // Never automatically retry a failed commit acknowledgement.
+            vamp_mongodb.Error.Write => std.time.sleep(std.time.millis(2 + attempt.to_i64() * 3)),
+            vamp_mongodb.Error.Configuration | vamp_mongodb.Error.Document | vamp_mongodb.Error.TooLarge |
+            vamp_mongodb.Error.Connection | vamp_mongodb.Error.Read | vamp_mongodb.Error.Busy |
+            vamp_mongodb.Error.Transaction | vamp_mongodb.Error.UnknownCommit => return http.Response.status(503),
+        }
+    }
+    http.Response.status(503).with_header("Retry-After", "1")
+}
