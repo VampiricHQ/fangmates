@@ -1,0 +1,83 @@
+namespace fangmates
+
+@derive(std.Json)
+priv struct DemoPackage { binary: str }
+
+@derive(std.Json)
+priv struct DemoBuild { ok: bool, data: DemoPackage }
+
+priv fn demo_command(root: str, move args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command("$root/bin/fangmates")
+    cmd.cwd = root.clone()
+    cmd.args = move args
+    // No inherited editor, playground credentials or local development profile.
+    cmd.env = .Some(["BLOOD_JOBS=2"])
+    cmd.timeout_ns = 10_000_000_000
+    move cmd
+}
+
+@timeout(ms: 600_000)
+test "D06 release disables the editor and loses readiness when the standalone store exits" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let build = std.sys.command("vamp")
+        build.args = ["build", "--release", "--json"]
+        build.timeout_ns = 300_000_000_000
+        let result = std.sys.Process.run_status(build)?
+        std.r#test.assert_eq("package the guarded production executable", result.status, .Code(0))
+        let package = std.json.decode<DemoBuild>(result.stdout)?
+        assert package.ok && package.data.binary.ends_with("/bin/fangmates")
+        let binary = std.sys.Fs.resolve(package.data.binary)?
+        let root = binary.strip_suffix("/bin/fangmates") ?? fail std.sys.io(.Invalid, "release root")
+
+        let exe = dir.join("demo_db")?
+        let compile = std.sys.command("blood")
+        compile.args = ["build", "demo_db.main", "--release", "--frozen", "--slot", "fangmates-demo", "-o", exe.clone()]
+        compile.timeout_ns = 240_000_000_000
+        assert std.sys.Process.run_status(compile)?.status == .Code(0)
+        let path = dir.join("standalone.hcx")?
+        let browser = MysqlBrowser {}
+        for outage in [true, false] {
+            let start = std.sys.command(exe)
+            start.args = [path.clone(), "0"]
+            let db = std.sys.spawn_io(start, std.sys.SpawnOptions.piped())?
+            defer db.abort()
+            let target = "hc://127.0.0.1:${ready(mut db)?}"
+            if outage {
+                let migrate = demo_command(root, ["db", "prepare", "--database", target.clone()])
+                assert std.sys.Process.run_status(migrate)?.status == .Code(0)
+                let edit = demo_command(root, ["server", "--database", target.clone(), "--port", "0", "--editor"])
+                let denied = std.sys.Process.run_status(edit)?
+                assert denied.status == .Code(2) && denied.stderr.contains("local editing is disabled in releases")
+            }
+            let serve = demo_command(root, ["server", "--database", target, "--port", "0"])
+            let app = std.sys.spawn_io(serve, std.sys.SpawnOptions.piped())?
+            defer app.abort()
+            let event = server_announcement(mut app)?
+            assert event.workers == .Some(1) && event.max_in_flight == .Some(4) && event.drain_ms == .Some(5000)
+            browser.port = event.port
+            let _ = mysql_request(mut browser, "/ready")?
+            let home = mysql_request(mut browser, "/")?
+            assert !home.contains("Join shared playground")
+            let _ = mysql_request(mut browser, "/up")?
+            let _ = mysql_request(mut browser, "/editor/posts/new", "", 404)?
+            if outage {
+                let _ = mysql_submit(mut browser, rendered(home, "/actor", "actor", "22"))?
+                std.sys.Process.kill(db.pid().to_u64(), std.sys.SIGKILL)?
+                assert db.wait_within(5_000_000_000)? is .Some(.Signal { number: 9 })
+                let _ = mysql_request(mut browser, "/ready", "", 503)?
+                let _ = mysql_request(mut browser, "/up")?
+            } else {
+                assert home.contains("<span>Sol<small>Private sandbox</small>")
+            }
+            std.sys.Process.kill(app.pid().to_u64(), std.os.SIGTERM)?
+            assert app.wait_within(10_000_000_000)? == .Some(.Code(0))
+            if !outage {
+                std.sys.Process.kill(db.pid().to_u64(), std.os.SIGTERM)?
+                assert db.wait_within(5_000_000_000)? == .Some(.Code(0))
+            }
+        }
+    }
+}
