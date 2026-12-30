@@ -45,7 +45,16 @@ priv fn moderate_request(req: http.Request, digest: str, postgres: bool) -> http
             play_writer(postgres)?
             if (action == "pause" || action == "resume") && fields.len() == 1 {
                 let _ = sql"DELETE FROM play_pause WHERE id=1".exec()?
-                if action == "pause" { let _ = sql"INSERT INTO play_pause(id) VALUES (1)".exec()? }
+                if action == "pause" {
+                    let _ = sql"INSERT INTO play_pause(id) VALUES (1)".exec()?
+                    // A live reader might miss the pause entirely. Invalidate
+                    // its previous proof even if shared play resumes immediately.
+                    let active = sql"SELECT room_id FROM visitors WHERE playing=1".query_as<Seated>()?
+                    for row in active {
+                        let token = ticket()?
+                        let _ = sql"UPDATE visitors SET token=$token WHERE room_id=${row.room_id}".exec()?
+                    }
+                }
                 return http.Response.empty(204)
             }
             if fields.len() != 2 || (action != "hide" && action != "dismiss") { fail sql.Error.Usage }

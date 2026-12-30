@@ -1,0 +1,202 @@
+namespace fangmates
+
+priv fn live_closed(cookie: str, url: str) needs { http.App, std.r#test.Asserts } {
+    let r = page(url, cookie)
+    assert r.status == 404
+    assert r.header("Refresh") is .None && r.header("X-Vamp-Event") is .None
+    assert r.header("Location") is .None && r.header("Set-Cookie") is .None
+    assert !text_of(r).contains("data-vamp-live")
+}
+
+priv fn live_watch(cookie: str, path: str, expected: str) -> str needs { http.App, std.r#test.Asserts } {
+    let ordinary = page(path, cookie)
+    assert ordinary.status == 200 && ordinary.header("Refresh") is .None
+    assert text_of(ordinary).contains("href=\"$path?live=1\">Watch live</a>")
+    let r = page("$path?live=1", cookie)
+    assert r.status == 200 && r.header("Set-Cookie") is .None
+    assert (r.header("Cache-Control") ?? "").contains("no-store")
+    assert r.header("Referrer-Policy") == .Some("no-referrer")
+    let body = text_of(r)
+    assert body.contains("<main data-vamp-live=\"connected\"") && body.contains(expected)
+    assert body.contains(">Refresh</a>") && body.contains("href=\"$path\"")
+    assert !body.contains("<form") && !body.contains("<script") && !body.contains(extract(ordinary, "token"))
+    let header = r.header("Refresh") ?? ""
+    assert header.starts_with("2;url=$path?watch=")
+    let url = (header.split_once("url=") ?? return "").after.clone()
+    let repeat = page(url, cookie)
+    assert repeat.status == 200 && repeat.header("X-Vamp-Event") is .None
+    assert text_of(repeat) == body
+    url
+}
+
+test "D04 no registration on live requests and no rollover on private expiry" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        std.sys.Clock.Test.advance(std.time.seconds(EPOCH))
+        let _ = sql.migrate(migrations())?
+        live_closed("", "/matches?live=1")
+        live_closed("", "/?live=1")
+        assert sql"SELECT COUNT(*) FROM visitors".scalar<i64>()? == 0
+        let a = new_jar()
+        let watch = live_watch(a.cookie, "/matches", "No matches yet")
+        std.sys.Clock.Test.advance(std.time.seconds(FIXTURE_SECONDS))
+        live_closed(a.cookie, watch)
+        live_closed(a.cookie, "/matches?live=1")
+        assert demo_cycle(1)?.deadline == EPOCH + FIXTURE_SECONDS
+        std.sys.Clock.Test.advance(std.time.seconds(SESSION_SECONDS))
+        live_closed(a.cookie, watch)
+        live_closed(a.cookie, "/matches?live=1")
+        assert sql"SELECT COUNT(*) FROM visitors".scalar<i64>()? == 1
+    }
+}
+
+test "D04 a missing grant or an expired shared generation closes even an empty match list" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        std.sys.Clock.Test.advance(std.time.seconds(EPOCH))
+        let _ = sql.migrate(migrations())?
+        let (a, watch) = provide { Application(.{ shared: true }, app_routes(false)) } {
+            let a = new_jar()
+            let _ = follow(a, rendered(read_page(a, "/"), "/join"))
+            let watch = live_watch(a.cookie, "/matches", "No matches yet")
+            (a, watch)
+        }
+        provide { Application(.{}, app_routes(false)) } {
+            live_closed(a.cookie, watch)
+            live_closed(a.cookie, "/matches?live=1")
+        }
+        provide { Application(.{ shared: true }, app_routes(false)) } {
+            let generation = demo_cycle(0)?.generation
+            std.sys.Clock.Test.advance(std.time.seconds(PLAY_SECONDS))
+            live_closed(a.cookie, watch)
+            live_closed(a.cookie, "/matches?live=1")
+            assert demo_cycle(0)?.generation == generation
+            let _ = follow(a, rendered(read_page(a, "/"), "/join"))
+            assert demo_cycle(0)?.generation > generation
+            live_closed(a.cookie, watch)
+        }
+    }
+}
+
+priv fn live_change(cookie: str, watch: str, path: str) -> str needs { http.App, std.r#test.Asserts } {
+    let changed = page(watch, cookie)
+    assert changed.status == 303 && changed.header("X-Vamp-Event") == .Some("refresh")
+    let location = changed.header("Location") ?? ""
+    assert location.starts_with("$path?live=") && location != "$path?live=1"
+    location.clone()
+}
+
+priv fn live_still(cookie: str, watch: str) needs { http.App, std.r#test.Asserts } {
+    let same = page(watch, cookie)
+    assert same.status == 200 && same.header("X-Vamp-Event") is .None
+    assert same.header("Refresh") == .Some("2;url=$watch")
+}
+
+priv fn private_live_readers() needs { http.App, std.r#test.Asserts } {
+    let a = new_jar()
+    let b = new_jar()
+    let before = live_watch(a.cookie, "/matches", "No matches yet")
+    let untouched = live_watch(b.cookie, "/matches", "No matches yet")
+    live_closed(b.cookie, before)
+    live_closed(a.cookie, "/matches/11?live=1")
+    let after = write_private(a)
+    live_closed(a.cookie, before)
+    live_still(b.cookie, untouched)
+    let chat = live_watch(a.cookie, "/matches/11", "<p>Private note</p>")
+    live_closed(a.cookie, "/matches/011?live=1")
+    live_closed(b.cookie, chat)
+    live_closed(b.cookie, "/matches/11?live=1")
+    let _ = follow(a, after)
+    let reconnect = live_change(a.cookie, chat, "/matches/11")
+    assert read_page(a, reconnect).count("<p>After restart</p>") == 1
+    let _ = switch_to(a, 33)
+    live_closed(a.cookie, reconnect)
+    live_closed(a.cookie, "/matches/11?live=1")
+    let _ = switch_to(a, 22)
+    live_closed(a.cookie, chat)
+    let list = live_watch(a.cookie, "/matches", "Mira")
+    let _ = follow(a, rendered(read_page(a, "/"), "/reset"))
+    let _ = write_private(a)
+    live_closed(a.cookie, list)
+    live_still(b.cookie, untouched)
+}
+
+priv fn shared_live_readers(key: str) needs { http.App, sql.Db, std.r#test.Asserts, std.sys.Random } fails { sql.Error } {
+    let a = new_jar()
+    let b = new_jar()
+    let initial = live_watch(a.cookie, "/matches", "No matches yet")
+    let mira = follow(a, rendered(read_page(a, "/"), "/join"))
+    let sol = follow(b, rendered(read_page(b, "/"), "/join"))
+    live_closed(a.cookie, initial)
+    let waiting = live_watch(a.cookie, "/matches", "No matches yet")
+    let _ = follow(a, rendered(mira, "/decisions", "choice", "like"))
+    live_still(a.cookie, waiting)
+    let chat = follow(b, rendered(sol, "/decisions", "choice", "like"))
+    let location = live_change(a.cookie, waiting, "/matches")
+    assert read_page(a, location).count("href=\"/matches/22\"") == 1
+    live_closed(b.cookie, location)
+    let listed = live_watch(a.cookie, "/matches", "Sol")
+    let watch = live_watch(a.cookie, "/matches/22", "Mutual match")
+    let nonce = ticket()?
+    let stopped = try sql.tx_write(|mut tx: sql.Tx| -> () {
+        provide { sql.InTx(tx.id()) } {
+            send_letter(0, 22, 11, nonce, YES)?
+            assert letters(0, 11, 22)?.len() == 1
+            fail sql.Error.Transaction
+        }
+    })
+    assert stopped is .Err(.Transaction)
+    live_still(a.cookie, watch)
+    let send = rendered(chat, "/matches/11/messages", "", "", HELLO)
+    let _ = follow(b, send)
+    let _ = follow(b, send)
+    let reconnect = live_change(a.cookie, watch, "/matches/22")
+    let latest = read_page(a, reconnect)
+    assert latest.count("<p>$HELLO</p>") == 1 && !latest.contains(YES)
+    live_still(a.cookie, listed)
+    let current = live_watch(a.cookie, "/matches/22", "<p>$HELLO</p>")
+    let _ = follow(a, rendered(read_page(a, "/matches/22"), "/leave"))
+    live_closed(a.cookie, current)
+    live_closed(a.cookie, reconnect)
+    let _ = follow(a, rendered(read_page(a, "/"), "/join"))
+    live_closed(a.cookie, current)
+    let visible = live_watch(a.cookie, "/matches/22", "<p>$HELLO</p>")
+    let item = sql"SELECT id FROM messages WHERE room_id=0".scalar<i64>()?
+    let _ = follow(a, rendered(read_page(a, "/matches/22"), "/reports/$item"))
+    resolve_case(key, a, HELLO, "hide")?
+    let removed = live_change(a.cookie, visible, "/matches/22")
+    assert !read_page(a, removed).contains(HELLO)
+    let private_jar = new_jar()
+    let private_watch = live_watch(private_jar.cookie, "/matches", "No matches yet")
+    let _ = review(key, "action=pause", 204)
+    live_closed(a.cookie, visible)
+    live_closed(a.cookie, "/matches?live=1")
+    live_still(private_jar.cookie, private_watch)
+    let _ = review(key, "action=resume", 204)
+    live_closed(a.cookie, visible)
+    live_still(private_jar.cookie, private_watch)
+    let watching = live_watch(a.cookie, "/matches/22", "Mutual match")
+    let _ = follow(b, rendered(read_page(b, "/matches/11"), "/matches/11/block"))
+    live_closed(a.cookie, watching)
+    live_closed(a.cookie, "/matches/22?live=1")
+    live_closed(b.cookie, "/matches/11?live=1")
+}
+
+test "D04 private and shared live readers on SQLite and Hemocortex follow only committed visible matches and notes" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live } {
+        std.sys.Clock.Test.advance(std.time.seconds(EPOCH))
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let key = std.enc.hex_str(std.sys.Random.bytes(32)?)
+        let config = AppConfig { shared: true, moderator_digest: operator_digest(key) }
+        let path = dir.join("live.hcx")?
+        provide { sql.sqlite.Memory, Application(config, app_routes(false)) } {
+            let _ = sql.migrate(migrations())?
+            private_live_readers()
+            shared_live_readers(key)?
+        }
+        provide { vamp_hemocortex.Open(path), Application(config, app_routes(false)) } {
+            let _ = sql.migrate(migrations())?
+            private_live_readers()
+            shared_live_readers(key)?
+        }
+    }
+}

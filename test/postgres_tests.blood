@@ -20,12 +20,16 @@ test "PostgreSQL Fangmates renders and writes all three request journeys" {
                 max_size: 2, acquire_timeout_ms: 500, test_on_checkout: true,
             }
             provide { sql.pg.Open(pool), Application(.{ postgres: true, moderator_digest: operator_digest(operator_key),
-                      shared: scenario == "playground" || scenario == "shared" || scenario == "race" }, app_routes(false)) } {
+                      shared: scenario != "forms" }, app_routes(false)) } {
                 assert sql.Db.dialect() == .Postgres
                 assert sql"SELECT current_setting('fsync')".scalar<str>()? == "on"
                 assert sql"SELECT current_setting('synchronous_commit')".scalar<str>()? == "on"
                 assert sql"SELECT current_setting('full_page_writes')".scalar<str>()? == "on"
-                if scenario == "journey" { verify_match(true)? }
+                if scenario == "journey" {
+                    verify_match(true)?
+                    private_live_readers()
+                    shared_live_readers(operator_key)?
+                }
                 if scenario == "shared" { verify_shared(true)? }
                 if scenario == "forms" { verify_invalid_forms(true)? }
                 if scenario == "race" { postgres_race(pool)? }

@@ -28,6 +28,9 @@ priv fn overlay(path: str, source: str) -> str fails { std.sys.IoError } {
         // One shared trial room, independent session credentials for every lane.
         text = splice(text, "room_id $$number PRIMARY KEY REFERENCES rooms(id)", "room_id $$number NOT NULL REFERENCES rooms(id)")?
         text = splice(text, "handle TEXT NOT NULL UNIQUE", "handle TEXT NOT NULL PRIMARY KEY")?
+    } else if path == "app/models/demo_events.blood" {
+        // Keep the isolated workload and Mongo comparison on the ordinary UI.
+        text = splice(text, "LIVE_MATCHES: bool = true", "LIVE_MATCHES: bool = false")?
     } else if path == "app/controllers/profiles.blood" {
         text = splice(text, "let key = session_key(input.cookie)", "let key = session_key(input.cookie)
     if !bench_action(action) { return http.Response.status(404) }

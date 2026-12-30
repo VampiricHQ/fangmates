@@ -84,7 +84,7 @@ testing and has no public authentication endpoint.
 
 A new cookie jar starts an independent story. The server binds the character and
 room to that session. A [private story resets](PLAYGROUND.md#reset-schedule)
-after 12 hours. Browser sessions last 24 hours. The first application request
+after 12 hours. Browser sessions last 24 hours. The first ordinary request
 after a deadline reclaims expired records. The database accepts up to 512 sessions
 and 50 notes per match. Each private note is limited to 400 UTF-8 bytes.
 
@@ -94,6 +94,26 @@ write a different note. Each visitor sees only their own conversation. The
 [sandbox test](test/sandbox_tests.blood) repeats this with the same message
 retry token in both rooms and checks the rows after reopening SQLite and
 embedded Hemocortex twice.
+
+### Watch matches and notes
+
+In the SQL demo, choose **Watch live** on **Matches** or in a conversation.
+The read-only tab checks for changes every two seconds. Use **Refresh** to
+check immediately or **Back** to return to the forms. The ordinary pages stay
+still while you write. The separate MongoDB app and benchmark builds keep
+their manual controls.
+
+Try this with two browser profiles in the shared exercise below. Leave Mira's
+empty match list open in the live view. Like Sol in another Mira tab, then
+like Mira from Sol's profile. The match appears after the second like.
+Watch Mira's conversation with Sol and send a greeting from Sol's browser.
+Blocking closes the conversation for both readers on their next check.
+
+The [reader](app/models/demo_events.blood) checks the cookie, character,
+room and current generation before displaying committed matches and notes.
+Switching characters, changing modes, resetting or pausing shared play ends
+the affected watches with a 404. Open the ordinary page again to start a
+new watch. Live checks never create a session or extend a deadline.
 
 ### Local shared exercise
 

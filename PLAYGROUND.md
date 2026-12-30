@@ -48,8 +48,11 @@ responses.
 Use the exact random ticket returned by the queue. A decision succeeds once
 with HTTP 204. Unknown and previously resolved tickets return 409. A pause
 persists through restarts. An operator can resume with shared entry still
-disabled at startup. Previously loaded pages may display old content until
-their next request. If a key is lost, restart without sharing and rotate it.
+disabled at startup. Pausing invalidates shared form tokens and live links,
+even if the operator resumes play before the next check. Reload the ordinary
+page to leave a paused room. Private sessions keep their existing tokens.
+Previously loaded pages may display old content until their next request.
+If a key is lost, restart without sharing and rotate it.
 
 Participants can report visible content from another guest. The server
 obtains the author, sample and room from its own records. The queue includes
@@ -79,8 +82,9 @@ A manual reset starts a fresh private generation without extending the
 deadline. It cannot clear a shared room or another visitor's sandbox.
 
 The [cleanup worker](app/jobs/expire_demos.blood) runs on demand before
-application and operator requests. Deadlines come from the server clock.
-An idle server does no background work. The next request handles due
+ordinary application and operator requests. [Live reads](README.md#watch-matches-and-notes)
+stop at expiry without running cleanup. Deadlines come from the server clock.
+An idle server does no background work. The next ordinary request handles due
 changes under one database write lock before displaying data. A reset
 rotates form proofs and assigns a new generation. Responses use no-store
 and there is no page cache. Reload an old tab if a form is rejected.

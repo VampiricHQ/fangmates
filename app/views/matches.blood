@@ -1,11 +1,20 @@
 namespace fangmates
 
-priv fn matches_view(friends: [Profile]) -> html.Html {
+priv fn watch_link(path: str, enabled: bool) -> html.Html {
+    if !enabled { return html.Html.empty() }
+    let url = html.Url.parse_local("$path?live=1") ?? return html.Html.empty()
+    html"""
+        <a class="secondary" href="$url">Watch live</a>
+        """
+}
+
+priv fn matches_view(friends: [Profile], watch: bool = false) -> html.Html {
+    let link = watch_link("/matches", watch)
     if friends.is_empty() {
         return html"""
             <section class="blank"><div class="star">♡</div><h1>No matches yet</h1>
             <p>When two characters like each other, the conversation begins here.</p>
-            <a class="secondary" href="/">Find someone</a></section>
+            <a class="secondary" href="/">Find someone</a>$link</section>
             """
     }
     let rows: Vec<html.Html> = []
@@ -16,19 +25,16 @@ priv fn matches_view(friends: [Profile]) -> html.Html {
             """)
     }
     html"""
-        <h1>Your matches</h1><div class="threads">${html.Html.concat(rows)}</div>
+        <h1>Your matches</h1><div class="threads">${html.Html.concat(rows)}</div>$link
         """
 }
 
-priv fn chat_view(v: Visitor, other: i64, cast: [Profile], messages: [Letter], nonce: str) -> html.Html {
-    let name = name_for(cast, other)
-    let send = html.Url.parse_local("/matches/$other/messages") ?? return html""
-    let block = html.Url.parse_local("/matches/$other/block") ?? return html""
+priv fn letter_rows(v: Visitor, cast: [Profile], messages: [Letter], controls: bool) -> html.Html {
     let notes: Vec<html.Html> = []
     for letter in messages {
         let style = if letter.author == current_member(v) { "note mine" } else { "note" }
         let sender = name_for(cast, letter.author)
-        let report = if v.playing == 1 && letter.author != current_member(v) {
+        let report = if controls && v.playing == 1 && letter.author != current_member(v) {
             html"""
                 <form method="post" action="/reports/${letter.id}">
                   ${token(v)}<button class="secondary" type="submit">Report note</button>
@@ -39,9 +45,21 @@ priv fn chat_view(v: Visitor, other: i64, cast: [Profile], messages: [Letter], n
         <div class="$style"><small>$sender</small><p>${letter.body}</p>$report</div>
         """)
     }
-    if notes.is_empty() { notes.push(html"""
-        <p class="hint">It’s a match! Send the first note.</p>
-        """) }
+    if notes.is_empty() {
+        let hint = if controls { "It’s a match! Send the first note." } else { "No notes yet." }
+        return html"""
+            <p class="hint">$hint</p>
+            """
+    }
+    html.Html.concat(notes)
+}
+
+priv fn chat_view(v: Visitor, other: i64, cast: [Profile], messages: [Letter], nonce: str, watch: bool = false) -> html.Html {
+    let name = name_for(cast, other)
+    let send = html.Url.parse_local("/matches/$other/messages") ?? return html""
+    let block = html.Url.parse_local("/matches/$other/block") ?? return html""
+    let notes = letter_rows(v, cast, messages, true)
+    let link = watch_link("/matches/$other", watch)
     let field = if v.playing == 1 {
         html"""
             <p>Only $name can read your note. Reports send one note to the operator.</p>
@@ -58,14 +76,54 @@ priv fn chat_view(v: Visitor, other: i64, cast: [Profile], messages: [Letter], n
         <div class="title"><h1>Notes</h1><a href="/matches">All matches</a></div>
         <section class="conversation">
           <div class="thread">${portrait(other)}<span>$name<small>Mutual match</small></span><a href="">Refresh</a></div>
-          <div class="letters">${html.Html.concat(notes)}</div>
+          <div class="letters">$notes</div>
           <form method="post" action="$send" class="composer">
             ${token(v)}<input type="hidden" name="nonce" value="$nonce">$field<button class="secondary">Send</button>
           </form>
         </section>
+        $link
         <details><summary>Block $name</summary>
           <p>Close this conversation for both characters until the demo resets.</p>
           <form method="post" action="$block">${token(v)}<button class="secondary">Confirm block</button></form>
         </details>
+        """
+}
+
+priv fn live_chat(v: Visitor, other: i64, cast: [Profile], messages: [Letter]) -> html.Html {
+    let name = name_for(cast, other)
+    html"""
+        <h1>Notes</h1>
+        <section class="conversation">
+          <div class="thread">${portrait(other)}<span>$name<small>Mutual match</small></span></div>
+          <div class="letters">${letter_rows(v, cast, messages, false)}</div>
+        </section>
+        """
+}
+
+priv fn live_layout(v: Visitor, cast: [Profile], path: str, content: html.Html) -> html.Html {
+    let mode = if v.playing == 1 { "Shared playground" } else { "Private sandbox" }
+    let back = html.Url.parse_local(path) ?? return html""
+    let refresh = html.Url.parse_local("$path?live=1") ?? return html""
+    html"""
+        <!doctype html>
+        <html lang="en"><head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>Fangmates · Live</title>
+          <link rel="stylesheet" href="/assets/vamp.css">
+        </head>
+        <body>
+          <header>
+            <a class="wordmark" href="/"><span>♥</span> Fangmates</a>
+            <nav aria-label="Live controls"><a href="$back">Back</a><a href="$refresh">Refresh</a></nav>
+          </header>
+          <main data-vamp-live="connected">
+            <section class="stage">$content</section>
+            <aside><div class="kicker"><i></i>$mode</div>
+              <h2>Watching as ${name_for(cast, current_member(v))}</h2>
+              <p>This read-only page checks for changes every two seconds. Go back to send a note or manage your matches.</p>
+            </aside>
+          </main>
+        </body></html>
         """
 }

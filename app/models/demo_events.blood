@@ -1,0 +1,53 @@
+namespace fangmates
+
+priv const LIVE_MATCHES: bool = true
+
+// Keep live requests out of arrive and maintenance. An expired watch can
+// neither allocate a replacement visitor nor advance the room generation.
+priv fn live_matches(req: http.Request, action: str, key: str, now: i64, config: AppConfig)
+    -> http.Response needs { sql.Db } {
+    if !LIVE_MATCHES || key.is_empty() || (action != "matches" && action != "conversation") {
+        return vamp_live.closed()
+    }
+    try {
+        sql.tx_with(.ReadOnly, |mut tx: sql.Tx| -> http.Response {
+            provide { sql.InTx(tx.id()) } {
+                // In PostgreSQL the default read-only mode takes a new snapshot
+                // per statement. Bind permission and content to one snapshot.
+                if config.postgres { let _ = sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ".exec()? }
+                live_projection(req, action, key, now, config.shared)?
+            }
+        })?
+    } catch {
+        sql.Error.Busy | sql.Error.Timeout | sql.Error.Connection => vamp_live.retry(),
+        sql.Error.NotFound => vamp_live.closed(),
+        err => database_failure(err),
+    }
+}
+
+priv fn live_projection(req: http.Request, action: str, key: str, now: i64, shared: bool)
+    -> http.Response needs { sql.Db } fails { sql.Error } {
+    let v = lookup(key, now)? ?? fail sql.Error.NotFound
+    let room = current_room(v)
+    let actor = current_member(v)
+    if v.playing == 1 && (actor == 0 || !sharing_open(shared)? || cycle_expired(now)?) { fail .NotFound }
+    let cycle = demo_cycle(room)?
+    if cycle.deadline <= now { fail .NotFound }
+    let cast = profiles()?
+    let path = "/matches"
+    let content = if action == "conversation" {
+        let other = vamp_web.positive_id(req.param(0) ?? "") ?? fail sql.Error.NotFound
+        path = "/matches/$other"
+        let notes = letters(room, actor, other)?
+        live_chat(v, other, cast, notes)
+    } else {
+        matches_view(partners(room, actor)?)
+    }
+    if (std.bytes.to_str(req.path()) ?? "") != path { fail .NotFound }
+    let reader = vamp_live.Reader {
+        path: path.clone(), secret: v.token.clone(),
+        audience: "fangmates/${v.room_id}/${v.playing}/$room/$actor/${cycle.generation}",
+    }
+    let html = live_layout(v, cast, path, content)
+    vamp_live.respond(req.query(), reader, http.Response.html(200, html))
+}

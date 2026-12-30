@@ -26,6 +26,9 @@ priv fn dating_action(req: http.Request, config: AppConfig, action: str)
     let input = vamp_server.session_input(req, config.host, false) ?? return http.Response.status(403)
     let key = session_key(input.cookie)
     let now = std.time.wall_ns() / 1_000_000_000
+    if req.method() == .Get && vamp_live.requested(req.query()) {
+        return live_matches(req, action, key, now, config)
+    }
     let response = try {
         maintain_demos(now, config.postgres)?
         if req.method() == .Post {
@@ -127,9 +130,9 @@ priv fn show_page(v: Visitor, action: str, req: http.Request, shared: bool)
     let content = if action == "conversation" {
         let target = std.num.parse_i64(req.param(0) ?? "") ?? fail sql.Error.NotFound
         let messages = letters(current_room(v), current_member(v), target)?
-        chat_view(v, target, cast, messages, ticket()?)
+        chat_view(v, target, cast, messages, ticket()?, LIVE_MATCHES)
     } else if action == "matches" {
-        matches_view(friends)
+        matches_view(friends, LIVE_MATCHES)
     } else {
         discover_view(v, discover(current_room(v), current_member(v))?)
     }
