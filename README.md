@@ -43,34 +43,37 @@ engine. Both HTTP workers share one database owner. Close the app before
 opening that journal from another process.
 
 ```sh
+blood pkg fetch
 mkdir -p tmp
-blood build fangmates.main -o tmp/fangmates
+blood build fangmates.main --frozen --release -o tmp/fangmates
 tmp/fangmates db prepare --database tmp/demo.hcx
-tmp/fangmates server --database tmp/demo.hcx --port 0 --workers 2
+tmp/fangmates server --database tmp/demo.hcx --port 13103 --workers 2
 ```
+
+Open [Fangmates](http://127.0.0.1:13103/) and follow the first three [match steps](#make-a-match). Stop the app with Ctrl+C, repeat the server command and reload in the same browser. Check the match and one copy of your note remain.
 
 ### Try standalone Hemocortex
 
-Build the pinned Hemocortex server from the Fangmates checkout. Run it in a separate terminal with a fresh file.
+Stop the web app. Build the pinned Hemocortex server from the Fangmates checkout. Run it in a separate terminal with a fresh file.
 
 ```sh
 mkdir -p tmp
-blood build demo_db.main -o tmp/hc_server
-tmp/hc_server tmp/remote.hcx 0
+blood build demo_db.main --frozen --release -o tmp/demo_db
+tmp/demo_db tmp/remote.hcx 4949
 ```
 
-Copy the port from its `READY` line. Back in the Fangmates directory, use the
-binary from the previous step and replace `PORT` with that number. Each
-application worker opens a separate database connection.
+Wait for `READY`. In the Fangmates directory, use the app from the previous step. Each application worker opens a separate database connection.
 
 ```sh
-tmp/fangmates db prepare --database hc://127.0.0.1:PORT
-tmp/fangmates server --database hc://127.0.0.1:PORT --port 0 --workers 2
+tmp/fangmates db prepare --database hc://127.0.0.1:4949
+tmp/fangmates server --database hc://127.0.0.1:4949 --port 13103 --workers 2
 ```
 
 The application prints its own HTTP port. Open that port in the browser.
 Run both services on the same machine. The database listener is for local
 testing and has no public authentication endpoint.
+
+Use a fresh browser profile for this database. Repeat the same match steps, stop the app and then the database, restart the database first and reopen the app. Reload in that second profile to check your note. Run `blood test --frozen --engine native test/tutorial_tests.blood` to replay both restarts. Trace the [tutorial](test/tutorial_tests.blood) through the [controller](app/controllers/profiles.blood), [decision model](app/models/decision.blood) and [matching migration](db/migrate/002_matching.blood).
 
 ## Make a match
 
