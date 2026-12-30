@@ -30,8 +30,15 @@ priv fn flush_rows(table: str, mut rows: Vec<sql.Query>) needs { sql.Db } fails 
     rows.clear()
 }
 
+// The pinned MySQL adapter allows 256 parameters per prepared statement.
+// A member binds seven fields. Other providers retain the original batches.
+priv fn trial_batch(dialect: sql.Dialect) -> u64 {
+    if dialect == .Mysql { 32 } else { 128 }
+}
+
 priv fn bench_sessions(actors: [i64], mut roster: std.bytes.Bytes)
     needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let batch = trial_batch(sql.Db.dialect())
     let rows = Vec.new<sql.Query>()
     for actor in actors {
         for lane in 0u64..2 {
@@ -40,7 +47,7 @@ priv fn bench_sessions(actors: [i64], mut roster: std.bytes.Bytes)
             rows.push(sql"(1,$cookie,$token,$actor)")
             roster.push_str(std.json.encode(BenchSession { actor, lane, cookie: cookie.clone() }))
             roster.push_str("\n")
-            if rows.len() >= 128 { flush_rows("visitor", mut rows)? }
+            if rows.len() >= batch { flush_rows("visitor", mut rows)? }
         }
     }
     flush_rows("visitor", mut rows)?
@@ -79,6 +86,7 @@ priv fn flush_edges(table: str, mut tuples: std.bytes.Bytes, count: i64) needs {
 
 priv fn bench_rows(csv: str, scale: BenchScale) -> std.bytes.Bytes needs { sql.Db, std.sys.Random } fails { sql.Error } {
     let rows = Vec.new<sql.Query>()
+    let batch = trial_batch(sql.Db.dialect())
     let table = "member"
     let count = 0i64
     let tuples = std.bytes.Bytes.new()
@@ -95,7 +103,7 @@ priv fn bench_rows(csv: str, scale: BenchScale) -> std.bytes.Bytes needs { sql.D
         if key == "member" {
             if table != "member" { fail .Usage }
             rows.push(member_row(line)?)
-            if rows.len() == 128 { flush_rows("member", mut rows)? }
+            if rows.len() == batch { flush_rows("member", mut rows)? }
             continue
         }
         if table == "member" {
@@ -166,12 +174,12 @@ priv fn bench_load(csv: str, scale: BenchScale, pg: bool) -> std.bytes.Bytes
     })?
 }
 
-priv fn bench_import(args: [str]) -> BenchScale
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots }
-    fails { sql.Error, std.sys.IoError } {
+priv fn bench_import(args: [str], mysql: bool,
+    load: |str, str, BenchScale| -> std.bytes.Bytes from { load } fails E)
+    -> BenchScale needs { std.sys.Fs } fails { sql.Error, std.sys.IoError, E } {
     if args.len() != 7 || args[1] != "--database" || args[3] != "--fixture" || args[5] != "--roster" ||
         !args[4].starts_with("/") || !args[6].starts_with("/") { fail sql.Error.Usage }
-    let options = boot_options(["db", "prepare", "--database", args[2].clone()]) ?? fail sql.Error.Usage
+    let options = boot_options(["db", "prepare", "--database", args[2].clone()], mysql) ?? fail sql.Error.Usage
     let path = options.database
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(args[4], 16_777_216)?
     let scale = fixture_scale(bytes.view_of())?
@@ -180,15 +188,7 @@ priv fn bench_import(args: [str]) -> BenchScale
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(output), .ReadWriteCreateNew, 384)?
     errdefer { let _ = try std.sys.Fs.remove(output) }
     defer { let _ = try std.sys.Fs.close(move fd) }
-    let roster = if path.starts_with("pg:") {
-        let pool = pg_config(path)?
-        provide { sql.pg.Open(pool) } { bench_load(csv, scale, true)? }
-    } else if vamp_hemocortex.selected(path) {
-        provide { vamp_hemocortex.Open(path) } { bench_load(csv, scale, false)? }
-    } else {
-        if !std.sys.Fs.exists(path)? { fail sql.Error.Usage }
-        provide { sql.sqlite.Open(path, .{}) } { bench_load(csv, scale, false)? }
-    }
+    let roster = load(path, csv, scale)?
     let at = 0u64
     while at < roster.len() {
         let n = std.sys.Fs.write_at(fd, at, roster.view_of()[at..roster.len()])?
@@ -199,11 +199,31 @@ priv fn bench_import(args: [str]) -> BenchScale
     scale
 }
 
-priv fn bench_main(args: [str]) -> u8
+priv fn bench_primary(path: str, csv: str, scale: BenchScale) -> std.bytes.Bytes
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots }
+    fails { sql.Error, std.sys.IoError } {
+    if path.starts_with("pg:") {
+        let pool = pg_config(path)?
+        provide { sql.pg.Open(pool) } { bench_load(csv, scale, true)? }
+    } else if vamp_hemocortex.selected(path) {
+        provide { vamp_hemocortex.Open(path) } { bench_load(csv, scale, false)? }
+    } else {
+        if !std.sys.Fs.exists(path)? { fail sql.Error.Usage }
+        provide { sql.sqlite.Open(path, .{}) } { bench_load(csv, scale, false)? }
+    }
+}
+
+pub fn bench_main(args: [str]) -> u8
     needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll,
             std.sys.Random, std.sys.Dns, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
     if args.is_empty() || args[0] != "bench-import" { return run(args)? }
-    let scale = bench_import(args) ?? return report(1, "benchmark import failed, discard the private trial")?
+    let scale = bench_import(args, false, |path: str, csv: str, scale: BenchScale| -> std.bytes.Bytes {
+        bench_primary(path, csv, scale)?
+    }) ?? return report(1, "benchmark import failed, discard the private trial")?
+    bench_receipt(scale)?
+}
+
+priv fn bench_receipt(scale: BenchScale) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out_no_sigpipe("{\"members\":${scale.members},\"sessions\":${scale.members*2},\"decisions\":${scale.decisions},\"matches\":${scale.members}}\n")?
     0
 }

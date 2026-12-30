@@ -55,4 +55,25 @@ The first importer sent 128 rows at a time. The scored embedded Hemocortex attem
 
 With these changes, local disposable databases loaded the scored fixture on SQLite, PostgreSQL 18, embedded Hemocortex and standalone Hemocortex. A two-worker loopback smoke check on each used the private roster to verify discovery, a seeded chat, Ren's denied chat read, two reciprocal decisions from rendered target forms, the two expected 303 redirects and their follow-up GETs, and the timing headers. Embedded Hemocortex reopened the file after import before serving. PostgreSQL independently reported 20,000 distinct handles and tokens, 10,000 actors and one room. After the two likes it had 240,002 decisions, 20,002 likes, 10,001 matches and no messages.
 
-These checks cover a short HTTP flow on the scored data. A full scored trace, concurrent race validation and cost measurements belong to the independent driver. This build supports the four SQL targets listed above. MySQL and MongoDB use separate application builds and are outside this overlay.
+These checks cover a short HTTP flow on the scored data. A full scored trace, concurrent race validation and cost measurements belong to the independent driver. The standard benchmark executable supports the four SQL targets listed above. MongoDB uses a separate application build.
+
+## Optional MySQL comparison
+
+Use a fresh disposable MySQL 8.4 instance, MariaDB Connector/C and an absolute socket configuration path as described in [the MySQL guide](../MYSQL.md). Keep networking disabled and all durability checks enabled. Set `config` to the private JSON file and `fixture` to the absolute path to the quick CSV. Use a new empty database for each run.
+
+```sh
+blood run benchmark/build/main.blood -- --mysql --release
+umask 077
+trial=$(mktemp -d "$PWD/tmp/benchmark.XXXXXXXX")
+tmp/bench_mysql db prepare --database "mysql:$config"
+tmp/bench_mysql bench-import --database "mysql:$config" --fixture "$fixture" --roster "$trial/roster.jsonl"
+tmp/bench_mysql server --database "mysql:$config" --port 0 --workers 1
+```
+
+Only the opt-in build links the native connector. The builder stages the existing MySQL launcher and makes the handle the primary key of the benchmark visitor table. A separate room index preserves the foreign key. The canonical MySQL ledger checks all ten definitions. The same executable also accepts the four standard SQL targets via their normal paths. MySQL retains its existing one-worker restriction. A shared two-worker connection would mix independent transactions.
+
+The pinned MySQL adapter accepts at most 256 parameters per prepared statement. Profile and session batches use 32 rows on MySQL, with at most 224 bindings. Other providers retain 128. All SQL targets share the fixture digest checks, decision and match batches, transactional state checks, private roster writer, session checks, templates and instrumented request handler. Use `--mysql --check`, `--mysql --lint` or `--mysql --test` in place of `--mysql --release` for the staged checks. These checks alone do not start a database. The live commands above still require an isolated server.
+
+A local quick check used MySQL 8.4.13 with networking disabled, InnoDB commit flushing and binary log syncing set to 1, binary logging enabled and foreign keys enforced. Preparation applied ten steps, then zero. The first 128-row import exceeded the bind limit and rolled back to the original three members with no room, visitors, decisions or roster. With the smaller batches, the loader created 200 distinct handles and tokens for 100 actors in one room. The private roster had 200 lines and mode 0600.
+
+The one-worker loopback server rendered discovery, allowed a seeded conversation, denied Ren access to Mira’s chat, accepted two reciprocal likes and returned the expected redirects and timing headers. The match remained visible after an application restart. SQL checks found 902 decisions including 202 likes, 101 matches including exactly one active 11–22 pair, and zero messages. A repeat import refused to overwrite the trial. The same executable also imported fresh SQLite and embedded Hemocortex quick fixtures. No scored MySQL window was measured.

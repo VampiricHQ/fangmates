@@ -2,6 +2,11 @@ namespace fangmates
 
 priv const EPOCH: i64 = 1_735_689_600
 
+test "only the opt-in MySQL adapter needs smaller bound batches" {
+    assert trial_batch(.Mysql) > 0 && trial_batch(.Mysql) * 7 <= 256
+    assert trial_batch(.Postgres) == 128 && trial_batch(.Sqlite) == 128
+}
+
 test "pinned fixtures reject drift before any schema or credential changes" {
     assert (try fixture_scale(std.bytes.of_str("wrong").view_of())) is .Err(.Usage)
 }

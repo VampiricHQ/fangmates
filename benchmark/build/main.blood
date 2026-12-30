@@ -53,6 +53,34 @@ priv fn copy_file(src: str, dst: str) needs { std.sys.Fs } fails { std.sys.IoErr
     std.sys.write_text(dst, overlay(src, text)?)?
 }
 
+// In the opt-in schema the session handle identifies a lane. The separate
+// room index maintains the foreign key and the ledger's canonical order.
+priv fn mysql_schema(source: str) -> str fails { std.sys.IoError } {
+    let text = splice(source, "PRIMARY KEY (`room_id`),\n  UNIQUE KEY `handle` (`handle`),",
+                      "PRIMARY KEY (`handle`),")?
+    splice(text, "KEY `visitor_actor` (`actor`),",
+           "KEY `visitor_actor` (`actor`),\n  KEY `visitor_room` (`room_id`),")?
+}
+
+test "the trial keeps a room FK index and rejects repeated MySQL overlays" {
+    let original = "PRIMARY KEY (`room_id`),\n  UNIQUE KEY `handle` (`handle`),\n  KEY `visitor_actor` (`actor`),"
+    let after = mysql_schema(original)?
+    assert after.contains("PRIMARY KEY (`handle`)") && after.contains("KEY `visitor_room` (`room_id`)")
+    assert (try mysql_schema(after)) is .Err(_)
+}
+
+priv fn stage_mysql(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let migration = "$dir/db/mysql_migrations.blood"
+    let ddl = std.sys.Fs.read_text(migration) ?? fail std.sys.io(.Invalid, migration)
+    std.sys.write_text(migration, mysql_schema(ddl)?)?
+    let entry = "$dir/clients/mysql/main.blood"
+    let wrapper = std.sys.Fs.read_text(entry) ?? fail std.sys.io(.Invalid, entry)
+    let fallback = splice(wrapper, "fangmates.run(args)?", "fangmates.bench_main(args)?")?
+    let trial = splice(fallback, "fangmates.mysql_run(args)?", "fangmates.bench_mysql(args)?")?
+    std.sys.write_text(entry, trial)?
+    copy_file("benchmark/mysql/dispatch.blood", "$dir/benchmark/overlay/mysql_dispatch.blood")?
+}
+
 priv fn stage(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     for name in ["main.blood", "workspace.blood", "package.blood", "package.lock"] {
         copy_file(name, "$dir/$name")?
@@ -72,21 +100,26 @@ priv fn stage(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random }
     fails { std.sys.IoError, std.os.Errno } {
-    let args = std.os.args()
+    let flags = std.os.args()
+    let mysql = !flags.is_empty() && flags[0] == "--mysql"
+    let args = if mysql { flags[1..flags.len()] } else { flags[0..flags.len()] }
     let command = std.sys.command("blood")
     let root = std.sys.Fs.resolve(".")?
     if args == ["--test"] { command.args = ["test", "--frozen", "--engine", "native"] }
     else if args == ["--check"] { command.args = ["check", "--frozen"] }
     else if args == ["--lint"] { command.args = ["lint", "--frozen"] }
     else if args.is_empty() || args == ["--release"] {
-        command.args = ["build", "fangmates.main", "--frozen", "-o", "$root/tmp/bench_app"]
-        if args.contains("--release") { command.args.push("--release") }
+        let entry = if mysql { "mysql_demo.main" } else { "fangmates.main" }
+        let name = if mysql { "bench_mysql" } else { "bench_app" }
+        command.args = ["build", move entry, "--frozen", "-o", "$root/tmp/$name"]
+        if args == ["--release"] { command.args.push("--release") }
     } else { return 2 }
     std.sys.Fs.make_dir_all("$root/tmp")?
     let dir = "$root/tmp/trial-${std.enc.hex_str(std.sys.Random.bytes(12)?)}"
     std.sys.Fs.create_dir_mode(dir, 448)?
     defer { let _ = try std.sys.Fs.remove_tree(dir) }
     stage(dir)?
+    if mysql { stage_mysql(dir)? }
     command.cwd = dir.clone()
     command.stdout = .Inherit
     command.stderr = .Inherit

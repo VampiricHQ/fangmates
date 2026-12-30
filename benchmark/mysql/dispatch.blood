@@ -1,0 +1,14 @@
+namespace fangmates
+
+// The staged launcher has already opened the explicit local socket.
+// Other providers continue through bench_main without a MySQL connection.
+pub fn bench_mysql(args: [str]) -> u8
+    needs { sql.Db, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll,
+            std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+    if args.is_empty() || args[0] != "bench-import" { return mysql_run(args)? }
+    let scale = bench_import(args, true, |_path: str, csv: str, scale: BenchScale| -> std.bytes.Bytes {
+        let _ = mysql_settings()?
+        bench_load(csv, scale, false)?
+    }) ?? return report(1, "benchmark import failed, discard the private trial")?
+    bench_receipt(scale)?
+}
