@@ -1,9 +1,13 @@
 # Rehearse the Fangmates release on loopback
 
-Use the native Linux x64 package on a trusted host with disposable fictional
-visitors. Keep both listeners private. This runbook covers the app and
-storage checks. Keep public access closed until a separate HTTPS and
-browser rehearsal passes.
+For a self-run demo, follow [Run locally](../README.md#run-locally).
+The Blood 0.0.24 build runs with embedded Hemocortex at
+[http://127.0.0.1:13103/](http://127.0.0.1:13103/). On Linux you can also
+use the [optional local systemd service](systemd/README.md).
+
+The steps below exercise the packaged Linux x64 release, its storage and
+a compatible rollback on a trusted machine. Use fictional visitors and
+keep the app, database and moderator controls on loopback.
 
 ## Release inventory
 
@@ -60,12 +64,9 @@ credentials with the package.
    for both before routing traffic. The first checks HTTP liveness. The
    second reads the migration ledger and checks each table. Verify
    `/editor/posts/new` returns 404 and the packaged server rejects
-   `--editor`. Keep the app's private HTTP authority at `127.0.0.1:PORT`.
-   The HTTPS edge must validate the external host and browser origin before
-   mapping accepted requests to the loopback authority. Block external
-   access to `/moderator`. Mark the session cookie Secure at the HTTPS edge,
-   preserving HttpOnly and SameSite=Strict. Keep both storage and admin
-   access private.
+   `--editor`. Open `http://127.0.0.1:PORT/` on this machine, replacing
+   `PORT` with the port from the ready event. Use the numeric address for
+   both the browser and the health checks.
 
 ## Exercise the demo
 
@@ -88,16 +89,16 @@ sandbox and confirm a different visitor's records stay intact.
 
 ## Outage, drain and rollback
 
-Remove the app from routing on any isolation, readiness or recovery failure.
-Stop admission at the proxy, let requests finish, then send SIGTERM to the
-app and wait for a clean exit. Stop the database owner last. Preserve the
+Stop using the app on any isolation, readiness or recovery failure.
+Let requests finish, then send SIGTERM to the app and wait for a clean
+exit. Stop the database owner last. Preserve the
 closed `.hcx` file and entire matching `.hcx.head` directory together.
 Never copy a running journal or mix generations.
 
-For a launcher outage keep the HTTP service out of rotation even if
+For a launcher outage keep the HTTP service idle even if
 `/up` stays healthy. Restart the owner on the same journal, check the new
 loopback address and restart the app with fresh connections. Require
-`/ready` and a returning visitor's committed state before readmission.
+`/ready` and a returning visitor's committed state before resuming play.
 
 D04 and D05 differ only in documentation and tests. For rollback start
 the previous bundle from its own directory against the same compatible

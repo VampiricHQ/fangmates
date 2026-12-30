@@ -1,0 +1,16 @@
+[Unit]
+Description=Fangmates local Vampiric demo with embedded Hemocortex
+Documentation=https://github.com/VampiricHQ/fangmates#run-locally
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/share/vampiric-demos/fangmates
+StateDirectory=vampiric-fangmates
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+UnsetEnvironment=FANGMATES_SHARED FANGMATES_MODERATOR
+ExecStartPre=%h/.local/share/vampiric-demos/fangmates/bin/fangmates db prepare --database %S/vampiric-fangmates/demo.hcx
+ExecStart=%h/.local/share/vampiric-demos/fangmates/bin/fangmates server --database %S/vampiric-fangmates/demo.hcx --port 13103 --workers 2
+TimeoutStopSec=30s
+StandardOutput=null

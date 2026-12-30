@@ -4,45 +4,18 @@ A vampire dating demo built in Blood with [Vampiric Web](https://github.com/Vamp
 Play both sides of a match, exchange notes and check what a third character can see.
 Every profile is fictional and adult. Use invented details only.
 
-Run the same app with **SQLite**, [PostgreSQL](POSTGRES.md), **embedded Hemocortex** or a **standalone
-Hemocortex server** on loopback. This is a reference workflow for the
-[Hemocortex comparison](https://github.com/VampiricHQ/hemocortex).
-[MySQL 8.4](MYSQL.md) is available through the optional comparison executable.
-It also supports the existing SQL modes. The standard app keeps SQLite as its default.
-
-The separate [MongoDB 8.0 server](mongodb/README.md#run-the-private-http-demo)
-uses the same HTML forms and native MongoDB transactions. Its private demo
-runs on a disposable loopback replica. The [supervised shared playground](PLAYGROUND.md)
-is available in the SQL servers. See [database coverage](docs/compatibility.md)
-for the commands and limitations of all six configurations. Public hosting
-and scored application benchmarks are pending.
-
 ## Run locally
 
-Install Blood 0.0.24 and Vampiric CLI 0.0.1. The full-stack starter's framework
-packages are vendored. Blood resolves the pinned dependencies from `package.lock`.
-Run these commands from the project root.
-
-```sh
-mkdir -p tmp
-vamp db prepare --database tmp/demo.sqlite3
-vamp server --database tmp/demo.sqlite3 --port 0 --workers 2
-```
-
-Read the port in the ready event and open `http://127.0.0.1:PORT/` with that
-number. Use the numeric loopback address so the origin matches the server.
-Preparing again is safe. Restarting with the same file preserves unexpired
-sessions in browsers that still have their cookie.
+Run Fangmates on your own computer with Git and **Blood 0.0.24** and its
+native compiler. The checkout includes the Vampiric framework packages.
+You can build and play without installing the Vampiric CLI. The example
+below selects embedded Hemocortex. [SQLite](#use-sqlite) remains the app default.
 
 ### Try embedded Hemocortex
 
-See the [Hemocortex 0.0.1 guide](docs/hemocortex-0.0.1.md) for pinned revisions and restart checks.
-
-Use Blood alone to build the app. The `.hcx` suffix selects the embedded
-engine. Both HTTP workers share one database owner. Close the app before
-opening that journal from another process.
-
 ```sh
+git clone https://github.com/VampiricHQ/fangmates.git
+cd fangmates
 blood pkg fetch
 mkdir -p tmp
 blood build fangmates.main --frozen --release -o tmp/fangmates
@@ -50,7 +23,33 @@ tmp/fangmates db prepare --database tmp/demo.hcx
 tmp/fangmates server --database tmp/demo.hcx --port 13103 --workers 2
 ```
 
-Open [Fangmates](http://127.0.0.1:13103/) and follow the first three [match steps](#make-a-match). Stop the app with Ctrl+C, repeat the server command and reload in the same browser. Check the match and one copy of your note remain.
+Wait for the ready event. Open [http://127.0.0.1:13103/](http://127.0.0.1:13103/)
+in a fresh browser profile on the same machine. Use that exact address so
+the browser origin matches the server.
+
+1. As Mira, pass on Ren and like Sol. There is no match yet.
+2. Under **Switch character**, choose Sol. Pass on Ren and like Mira.
+   The mutual like opens their conversation.
+3. Send “Midnight coffee?” and switch back to Mira. Open **Matches → Sol**
+   to see the note.
+
+Press **Ctrl+C** in the terminal and wait for the server to exit. Restart
+it from the same checkout with the same file.
+
+```sh
+tmp/fangmates server --database tmp/demo.hcx --port 13103 --workers 2
+```
+
+Reload **Matches → Sol** in the same browser. You should still see one
+match and one copy of the note. Keep the browser cookie and restart before
+the [private story resets](PLAYGROUND.md#reset-schedule).
+
+The `.hcx` suffix selects Hemocortex. Both HTTP workers share one database
+owner. Keep `tmp/demo.hcx` and its `tmp/demo.hcx.head` directory together,
+and close the app before another process opens the journal.
+See the [pinned Hemocortex 0.0.1 tutorial](docs/hemocortex-0.0.1.md) for
+the tested revisions and the [optional Linux user service](ops/systemd/README.md)
+to manage a local instance with systemd.
 
 ### Try standalone Hemocortex
 
@@ -74,6 +73,30 @@ Run both services on the same machine. The database listener is for local
 testing and has no public authentication endpoint.
 
 Use a fresh browser profile for this database. Repeat the same match steps, stop the app and then the database, restart the database first and reopen the app. Reload in that second profile to check your note. Run `blood test --frozen --engine native test/tutorial_tests.blood` to replay both restarts. Trace the [tutorial](test/tutorial_tests.blood) through the [controller](app/controllers/profiles.blood), [decision model](app/models/decision.blood) and [matching migration](db/migrate/002_matching.blood).
+
+### Use SQLite
+
+Stop the web app first. Use the same executable with a separate SQLite file.
+
+```sh
+tmp/fangmates db prepare --database tmp/demo.sqlite3
+tmp/fangmates server --database tmp/demo.sqlite3 --port 13103 --workers 2
+```
+
+Open [http://127.0.0.1:13103/](http://127.0.0.1:13103/) in a fresh browser
+profile. If you already use the Vampiric CLI, `vamp db prepare` and
+`vamp server` accept the same flags.
+
+### Other databases
+
+The standard app also supports [PostgreSQL](POSTGRES.md). The optional
+[MySQL 8.4 executable](MYSQL.md) supports the same SQL modes and MySQL.
+The separate [MongoDB 8.0 server](mongodb/README.md#run-the-private-http-demo)
+serves the same forms and uses native transactions on a disposable loopback
+replica. The SQL servers also support a [supervised shared playground](PLAYGROUND.md).
+See [database coverage](docs/compatibility.md) for the limitations of all
+six configurations and [Hemocortex](https://github.com/VampiricHQ/hemocortex)
+for the comparison project.
 
 ## Make a match
 
