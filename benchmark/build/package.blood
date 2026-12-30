@@ -1,0 +1,6 @@
+Package {
+    name: "fang_bench_build"
+    version: "0.0.1"
+    entry: "fang_bench_build.main"
+    caps: [.Fs, .Env, .Random, .Process]
+}

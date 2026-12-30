@@ -1,0 +1,45 @@
+namespace fangmates
+
+test "pinned fixtures reject drift before any schema or credential changes" {
+    assert (try fixture_scale(std.bytes.of_str("wrong").view_of())) is .Err(.Usage)
+}
+
+test "same-room real sessions use distinct CSRF tokens and cannot switch actors" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.sys.Random.Live, Application(.{}, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        let deadline = std.time.wall_ns() / 1_000_000_000 + 3600
+        let _ = sql"INSERT INTO rooms(id,expires) VALUES (1,$deadline)".exec()?
+        install_cycle(1, deadline)?
+        let roster = std.bytes.Bytes.new()
+        bench_sessions([11,22,33], mut roster)?
+        let lines = roster.into_str_lossy().split("\n")
+        assert lines.len() == 7
+        let jars = Vec.new<VisitorJar>()
+        for i in 0u64..6 {
+            let session = std.json.decode<BenchSession>(lines[i]) ?? fail sql.Error.Internal
+            assert session.actor == (i.to_i64() / 2 + 1) * 11 && session.lane == i % 2
+            assert session.cookie.len() == 48
+            jars.push(VisitorJar { cookie: "fangmates=${session.cookie}" })
+        }
+        assert jars[0].cookie != jars[1].cookie
+        let mira = read_page(jars[0], "/?target=22")
+        assert mira.contains("name=\"target\" value=\"22\"")
+        let like = rendered(mira, "/decisions", "choice", "like")
+        let _ = follow(jars[1], like, 403)
+        let _ = follow(jars[0], like)
+        let _ = read_page(jars[1], "/?target=22", 404)
+        let sol = read_page(jars[2], "/?target=11")
+        let chat = follow(jars[2], rendered(sol, "/decisions", "choice", "like"))
+        assert chat.contains("Mutual match")
+        let _ = read_page(jars[1], "/matches/22")
+        let _ = read_page(jars[4], "/matches/11", 404)
+        let _ = follow(jars[4], rendered(chat, "/matches/11/messages", "", "", "Midnight coffee?"), 403)
+        let token = attr(read_page(jars[4], "/"), "value")
+        let _ = follow(jars[4], Submission { path: "/actor", fields: "token=$token&actor=22" }, 404)
+        let _ = follow(jars[4], Submission { path: "/matches/11/messages",
+            fields: "token=$token&nonce=${ticket()?}&body=Midnight" }, 404)
+        assert sql"SELECT COUNT(*) FROM matches".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM decisions".scalar<i64>()? == 2
+        assert sql"SELECT COUNT(*) FROM messages".scalar<i64>()? == 0
+    }
+}
