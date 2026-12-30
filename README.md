@@ -36,6 +36,8 @@ sessions in browsers that still have their cookie.
 
 ### Try embedded Hemocortex
 
+See the [Hemocortex 0.0.1 guide](docs/hemocortex-0.0.1.md) for pinned revisions and restart checks.
+
 Use Blood alone to build the app. The `.hcx` suffix selects the embedded
 engine. Both HTTP workers share one database owner. Close the app before
 opening that journal from another process.
