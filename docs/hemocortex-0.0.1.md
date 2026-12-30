@@ -35,6 +35,8 @@ tmp/fangmates server --database hc://127.0.0.1:4951 --port 3103 --workers 2
 
 ## Verify a restart
 
+To rehearse recovery into a fresh directory, follow the [offline backup and restore guide](restore.md).
+
 Open [Fangmates](http://127.0.0.1:3103/) in a fresh browser profile for each mode. As Mira, pass on Ren and like Sol. As Sol, pass on Ren and like Mira. Send a note, then restart and switch back to Mira. Check for exactly one match and one copy of the note. Ren should have no access to the conversation.
 
 For a restart, stop the app first, then its database server if present. Relaunch in reverse order with the same paths and browser cookie. Keep the closed journal with its entire `.head` directory. If a write loses its reply, check the saved state before retrying. These [recovery checks](https://github.com/maplepreneur/hemocortex/blob/387212a8cbf6cbb9de03fe8e026c143fd2f4fe69/spec/crash-evidence.md) do not establish hardware power-loss safety.
