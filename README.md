@@ -1,12 +1,12 @@
 # Fangmates
 
-A vampire dating demo built in Blood with [Vampiric Web](https://github.com/maplepreneur/vampiric-web).
+A vampire dating demo built in Blood with [Vampiric Web](https://github.com/VampiricHQ/web).
 Play both sides of a match, exchange notes and check what a third character can see.
 Every profile is fictional and adult. Use invented details only.
 
 Run the same app with **SQLite**, [PostgreSQL](POSTGRES.md), **embedded Hemocortex** or a **standalone
 Hemocortex server** on loopback. This is a reference workflow for the
-[Hemocortex comparison](https://github.com/maplepreneur/hemocortex).
+[Hemocortex comparison](https://github.com/VampiricHQ/hemocortex).
 [MySQL 8.4](MYSQL.md) is available through the optional comparison executable.
 It also supports the existing SQL modes. The standard app keeps SQLite as its default.
 
