@@ -1,0 +1,131 @@
+namespace fangmates_mongo
+
+priv fn like(room: i64, actor: i64) -> Decision {
+    Decision { room_id: room, actor, target: if actor == 11 { 22 } else { 11 }, liked: true, second: 5 }
+}
+
+priv const NONCE: str = "0123456789abcdef0123456789abcdef0123456789abcdef"
+
+test "ordered match identity and message constraints" {
+    assert pair(11, 22) == pair(22, 11)
+    assert valid_letter(NONCE, "Hi <Mira>")
+    assert !valid_letter("short", "Hi")
+    assert !valid_letter(NONCE, "  ")
+    let row = Pair { room_id: 1, lo: 11, hi: 22 }
+    assert result(row, like(1, 11))? is .None
+    row.lo_vote = 1
+    row.hi_vote = 1
+    assert (try result(row, like(1, 11))) is .Err(.Document)
+}
+
+priv fn contender(actor: i64, ready: std.sync.Channel<bool>, start: std.sync.Channel<bool>)
+    -> bool needs { vamp_mongodb.Clients, vamp_mongodb.Native } fails { vamp_mongodb.Error } {
+    provide { vamp_mongodb.Checkout(false) } {
+        let request = like(1, actor)
+        if decision_result(request)? is .Some { fail .Document }
+        if !(ready.try_send(true) is .Ok) { fail .Busy }
+        if !(start.recv_timeout(5_000_000_000) is .Ok(true)) { fail .Busy }
+        let first = decide(request)?
+        if decide(request)? != first { fail .Document }
+        first
+    }
+}
+
+priv fn race() needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.r#test.Asserts, std.tasks.Tasks } {
+    let ready = std.sync.Channel.new<bool>(2)
+    let start = std.sync.Channel.new<bool>(2)
+    defer ready.release()
+    defer start.release()
+    scope {
+        let left = fork { try contender(11, ready, start) }
+        let right = fork { try contender(22, ready, start) }
+        let a = ready.recv_timeout(5_000_000_000)
+        let b = ready.recv_timeout(5_000_000_000)
+        let _ = start.try_send(true)
+        let _ = start.try_send(true)
+        let one = std.tasks.Task.join_ok(move left)
+        let two = std.tasks.Task.join_ok(move right)
+        assert a is .Ok(true) && b is .Ok(true)
+        assert (one is .Ok(true) && two is .Ok(false)) || (one is .Ok(false) && two is .Ok(true))
+    }
+}
+
+priv fn one_pair(room: i64, messages: i64)
+    needs { vamp_mongodb.Session, std.r#test.Asserts } fails { vamp_mongodb.Error } {
+    let filter = json("{\"value.room_id\":$room,\"value.matched\":true}")?
+    let all = rows<Pair>("pairs", filter, [.{field: "lo"}, .{field: "hi"}], 0, 10)?
+    assert all.len() == 1
+    let row = all[0]
+    assert row.lo == 11 && row.hi == 22 && row.lo_vote == 1 && row.hi_vote == 1
+    assert row.lo_result != row.hi_result && row.match_event == "Matched" && row.messages == messages
+}
+
+priv fn exercise() needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.r#test.Asserts, std.tasks.Tasks }
+    fails { vamp_mongodb.Error } {
+    for room in 1i64..5i64 { seed_room(room)? }
+    provide { vamp_mongodb.Checkout(false) } {
+        let options = discover(1, 11)?
+        assert options.len() == 2 && options[0].id == 33 && options[1].id == 22
+        assert letters(1, 11, 22)? is .None
+        assert (try decide(.{room_id: 1, actor: 11, target: 11, liked: true, second: 5})) is .Err(.InvalidKey)
+        let duplicate = Pair { room_id: 1, lo: 11, hi: 22 }
+        assert (try vamp_mongodb.Session.insert("pairs", "duplicate", value(duplicate)?)) is .Err(.Write)
+    }
+    race()
+    provide { vamp_mongodb.Checkout(false) } {
+        one_pair(1, 0)?
+        for actor in [11i64, 22i64] {
+            let target = if actor == 11 { 22i64 } else { 11i64 }
+            assert (letters(1, actor, target)? ?? fail vamp_mongodb.Error.Read).is_empty()
+        }
+        assert discover(1, 11)?.len() == 1
+        assert letters(1, 33, 11)? is .None
+        let different = like(1, 11)
+        different.liked = false
+        assert (try decide(different)) is .Err(.InvalidKey)
+    }
+    assert send_letter(1, 11, 22, NONCE, "Hi <Mira>")? == .Some(1)
+    assert send_letter(1, 11, 22, NONCE, "Hi <Mira>")? == .Some(1)
+    assert (try send_letter(1, 11, 22, NONCE, "Changed")) is .Err(.InvalidKey)
+    assert send_letter(1, 33, 11, NONCE, "Intrude")? is .None
+    provide { vamp_mongodb.Checkout(false) } {
+        for room in [2i64, 3i64, 4i64] {
+            assert !decide(like(room, 11))?
+            assert letters(room, 11, 22)? is .None
+        }
+        let passed = like(4, 22)
+        passed.liked = false
+        assert !decide(passed)?
+        assert letters(4, 11, 22)? is .None
+    }
+    // Both unknown outcomes are staged separately. Discard the client result
+    // and reconcile from authoritative state only after the pool is reopened.
+    for room in [2i64, 3i64] {
+        provide { vamp_mongodb.Checkout(true) } {
+            let _ = decide(like(room, 22))?
+            one_pair(room, 0)?
+            if room == 2 { vamp_mongodb.Session.rollback()? } else { vamp_mongodb.Session.commit()? }
+        }
+    }
+}
+
+priv fn after_reopen() needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.r#test.Asserts } fails { vamp_mongodb.Error } {
+    provide { vamp_mongodb.Checkout(false) } {
+        one_pair(1, 1)?
+        let mira = letters(1, 11, 22)? ?? fail vamp_mongodb.Error.Read
+        assert mira.len() == 1 && mira[0].id == 1 && mira[0].body == "Hi <Mira>" && mira[0].author == 11
+        assert mira[0].event == "Message" && letters(1, 22, 11)? == .Some(mira)
+        assert letters(1, 33, 22)? is .None
+        assert decision_result(like(2, 11))? == .Some(false)
+        assert decision_result(like(2, 22))? is .None
+        assert letters(2, 11, 22)? is .None
+        assert decide(like(2, 22))?
+        one_pair(2, 0)?
+        assert decision_result(like(3, 22))? == .Some(true)
+        assert decide(like(3, 22))?
+        one_pair(3, 0)?
+        assert block_match(3, 22, 11)?
+        assert letters(3, 11, 22)? is .None
+    }
+    assert send_letter(3, 11, 22, NONCE, "After block")? is .None
+}
