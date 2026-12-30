@@ -16,8 +16,10 @@ From the app root with Blood 0.0.24 and its native compiler, use a fresh journal
 mkdir -p tmp
 blood build fangmates.main --release --frozen -o tmp/fangmates
 tmp/fangmates db prepare --database tmp/private.hcx
-tmp/fangmates server --database tmp/private.hcx --port 3103 --workers 2
+tmp/fangmates server --database tmp/private.hcx --port 3103 --workers 2 --max-in-flight 8
 ```
+
+For these local runs, two workers handle requests and up to eight requests can be in flight. This gives a short write stall room to clear before the server returns HTTP 503. Waiting can increase response time. Omit `--max-in-flight 8` to use the framework default of four. See the [4 GiB workload tests](https://github.com/VampiricHQ/vampiric.dev/tree/main/benchmarks/database/results/deferred-pages-v1) for the two settings and the failed attempts.
 
 ## Standalone
 
@@ -34,7 +36,7 @@ After `READY`, run in another terminal at the app root.
 
 ```sh
 tmp/fangmates db prepare --database hc://127.0.0.1:4951
-tmp/fangmates server --database hc://127.0.0.1:4951 --port 3103 --workers 2
+tmp/fangmates server --database hc://127.0.0.1:4951 --port 3103 --workers 2 --max-in-flight 8
 ```
 
 ## Verify a restart
