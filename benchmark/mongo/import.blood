@@ -1,0 +1,110 @@
+namespace fangmates_mongo
+
+@derive(std.Json)
+priv struct TrialSession { actor: i64, lane: u64, cookie: str }
+
+priv fn trial_members(data: [u8]) -> i64 fails { vamp_mongodb.Error } {
+    match std.enc.hex_str(std.crypto.sha256(data)) {
+        "522e52734cf1e3a2e4b1451eb2c8919371a0dab05d6897fb0514f8e40271f68f" => 100,
+        "82b83d23d4ce907bc500352a4ed5e29564b13864e1e5e446ccbb54cb10af66a6" => 10_000,
+        _ => fail .Document,
+    }
+}
+
+priv fn integer(s: str) -> i64 fails { vamp_mongodb.Error } {
+    std.num.parse_i64(s) ?? fail vamp_mongodb.Error.Document
+}
+
+// The only quoted cell in either pinned fixture is the last field for Sol.
+priv fn trial_profile(line: str) -> Profile fails { vamp_mongodb.Error } {
+    let c = line.split(",")
+    if c.len() < 11 || c[0] != "member" { fail .Document }
+    let date = if c.len() == 11 { c[10].clone() } else {
+        let tail = line.split_once(",\"") ?? fail vamp_mongodb.Error.Document
+        if !tail.after.ends_with("\"") || tail.after.len() < 2 { fail .Document }
+        tail.after[0..tail.after.len() - 1].clone()
+    }
+    Profile { id: integer(c[1])?, name: c[5].clone(), age: integer(c[6])?, home: c[7].clone(),
+        bio: c[8].clone(), interest: c[9].clone(), first_date: move date }
+}
+
+priv fn trial_visitor(profile: Profile, expires: i64, mut roster: std.bytes.Bytes)
+    needs { vamp_mongodb.Session, std.sys.Random } fails { vamp_mongodb.Error } {
+    let actor = profile.id
+    vamp_mongodb.Session.put("members", "$actor", value(profile)?)?
+    for lane in 0u64..2 {
+        let handle = ticket()?
+        let v = Visitor { handle: handle.clone(), token: ticket()?, actor, room_id: 1, expires, deadline: expires }
+        vamp_mongodb.Session.insert("visitors", handle, value(v)?)?
+        roster.push_str(std.json.encode(TrialSession { actor, lane, cookie: handle.clone() }))
+        roster.push_str("\n")
+    }
+}
+
+// The loader coalesces the directed choices of each seeded match into
+// one canonical pair document and verifies both directions and match ID.
+priv fn initial_pair(lines: [str], i: u64, members: u64) -> Pair fails { vamp_mongodb.Error } {
+    let first = lines[i].split(",")
+    if first.len() != 11 || first[0] != "decision" { fail .Document }
+    let a = integer(first[2])?
+    let b = integer(first[3])?
+    let (lo, hi) = pair(a, b)
+    let time = integer(first[4])?
+    if first[5] == "pass" {
+        return Pair { room_id: 1, lo, hi, lo_vote: if a == lo { -1 } else { 0 },
+            hi_vote: if a == hi { -1 } else { 0 }, lo_second: if a == lo { time } else { 0 },
+            hi_second: if a == hi { time } else { 0 } }
+    }
+    let index = (i - 1 - members) / 2
+    let second = lines[i+1].split(",")
+    let edge = lines[3*members + index + 1].split(",")
+    if first[5] != "like" || second[0] != "decision" || second[5] != "like" ||
+       integer(second[2])? != b || integer(second[3])? != a ||
+       edge[0] != "match" || integer(edge[1])? != index.to_i64()+1 ||
+       integer(edge[2])? != lo || integer(edge[3])? != hi { fail .Document }
+    let later = integer(second[4])?
+    Pair { room_id: 1, lo, hi, lo_vote: 1, hi_vote: 1,
+        lo_second: if a == lo { time } else { later }, hi_second: if a == hi { time } else { later },
+        lo_result: b == lo, hi_result: b == hi, matched: true, match_event: "Matched" }
+}
+
+// Use bounded setup transactions. Only the last committed marker permits
+// serving or exporting. Discard the database if setup is interrupted.
+priv fn trial_import(file: str, path: str) -> i64
+    needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { vamp_mongodb.Error, std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 16_777_216)?
+    let n = trial_members(bytes.view_of())?
+    let members = n.to_u64()
+    let lines = (bytes.to_str() ?? fail vamp_mongodb.Error.Document).split("\n")
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384)?
+    errdefer { let _ = try std.sys.Fs.remove(path) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let expires = std.time.wall_ns() / 1_000_000_000 + SESSION_SECONDS
+    let i = 1u64
+    while i+1 < lines.len() {
+        let roster = std.bytes.Bytes.new()
+        provide { vamp_mongodb.Checkout(true) } {
+            for _ in 0..256 {
+                if i+1 >= lines.len() { break }
+                if i <= members {
+                    trial_visitor(trial_profile(lines[i])?, expires, mut roster)?
+                    i += 1
+                } else {
+                    let p = initial_pair(lines, i, members)?
+                    vamp_mongodb.Session.insert("pairs", "1:${p.lo}:${p.hi}", value(p)?)?
+                    i += if p.matched { 2 } else { 1 }
+                    if i == 3 * members + 1 { i += members }
+                }
+            }
+            vamp_mongodb.Session.commit()?
+        }
+        std.sys.Fs.write_all(fd, roster.view_of())?
+    }
+    std.sys.Fs.sync(fd, .Stable)?
+    provide { vamp_mongodb.Checkout(true) } {
+        vamp_mongodb.Session.insert("fixtures", "members", value(n)?)?
+        vamp_mongodb.Session.commit()?
+    }
+    n
+}

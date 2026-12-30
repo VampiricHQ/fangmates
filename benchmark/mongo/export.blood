@@ -1,0 +1,50 @@
+namespace fangmates_mongo
+
+priv fn export_pair(mut out: std.bytes.Bytes, p: Pair) fails { vamp_mongodb.Error } {
+    if p.room_id != 1 || p.lo < 1 || p.lo >= p.hi || p.blocked || p.messages != 0 ||
+       p.lo_vote < -1 || p.lo_vote > 1 || p.hi_vote < -1 || p.hi_vote > 1 ||
+       (p.lo_vote == 0 && p.hi_vote == 0) || p.matched != (p.lo_vote == 1 && p.hi_vote == 1) ||
+       p.matched != (p.lo_result != p.hi_result) || p.matched != (p.match_event == "Matched") { fail .Document }
+    if p.lo_vote != 0 {
+        snapshot_line(mut out, TrialRecord { entity: "decision", actor: p.lo, target: p.hi,
+            value: if p.lo_vote == 1 { "like" } else { "pass" } })
+    }
+    if p.hi_vote != 0 {
+        snapshot_line(mut out, TrialRecord { entity: "decision", actor: p.hi, target: p.lo,
+            value: if p.hi_vote == 1 { "like" } else { "pass" } })
+    }
+    if p.matched { snapshot_line(mut out, TrialRecord { entity: "match", actor: p.lo, target: p.hi }) }
+}
+
+priv fn trial_snapshot() -> str needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let out = std.bytes.Bytes.new()
+    let any = json("{}")?
+    if !vamp_mongodb.Session.find("messages", any, [.{field:"id"}], 0, 1)?.is_empty() ||
+       !vamp_mongodb.Session.find("pairs", json(r#"{"value.room_id":{"$ne":1}}"#)?, [.{field:"lo"}], 0, 1)?.is_empty() ||
+       !vamp_mongodb.Session.find("visitors", json(r#"{"value.room_id":{"$ne":1}}"#)?, [.{field:"actor"}], 0, 1)?.is_empty() {
+        fail .Document
+    }
+    let offset = 0u64
+    loop {
+        let page = rows<Profile>("members", any, [.{field:"id"}], offset, 100)?
+        for p in page {
+            snapshot_line(mut out, TrialRecord { entity: "member", id: p.id, value: p.name.clone(),
+                detail: "${p.age}", home: p.home.clone(), bio: p.bio.clone(), interest: p.interest.clone(),
+                first_date: p.first_date.clone() })
+        }
+        offset += page.len()
+        if page.len() < 100 { break }
+    }
+    if record<i64>("fixtures", "members")? != .Some(offset.to_i64()) { fail .Document }
+    // Order by the unique index and advance by key, independent of the
+    // number of documents already scanned or the driver's skip limit.
+    let filter = json(r#"{"value.room_id":1}"#)?
+    loop {
+        let page = rows<Pair>("pairs", filter, [.{field:"lo"}, .{field:"hi"}], 0, 100)?
+        for p in page { export_pair(mut out, p)? }
+        if page.len() < 100 { break }
+        let p = page[99]
+        filter = json("{\"value.room_id\":1,\"$$or\":[{\"value.lo\":{\"$$gt\":${p.lo}}},{\"value.lo\":${p.lo},\"value.hi\":{\"$$gt\":${p.hi}}}]}")?
+    }
+    out.into_str_lossy()
+}

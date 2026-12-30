@@ -1,0 +1,65 @@
+namespace fangmates_mongo
+
+// Record only outer driver calls, across all attempts on this request.
+priv service Meter {
+    fn finish(start: u64)
+}
+
+priv layer Measure(count: std.sync.Atomic<u64>, elapsed: std.sync.Atomic<u64>): Meter needs { std.sys.Clock } {
+    fn finish(start: u64) {
+        let _ = elapsed.fetch_add(std.sys.Clock.now() - start, .SeqCst)
+        let _ = count.fetch_add(1, .SeqCst)
+    }
+}
+
+priv layer TimedSession: vamp_mongodb.Session needs { vamp_mongodb.Session, Meter, std.sys.Clock } {
+    fn get(name: str, key: str) -> Option<str> fails { vamp_mongodb.Error } {
+        let start = std.sys.Clock.now()
+        defer Meter.finish(start)
+        vamp_mongodb.Session.get(name, key)?
+    }
+    fn find(name: str, filter: std.json.Value, order: [vamp_mongodb.Order], skip: u64, limit: u64)
+        -> Vec<str> fails { vamp_mongodb.Error } {
+        let start = std.sys.Clock.now()
+        defer Meter.finish(start)
+        vamp_mongodb.Session.find(name, filter, order, skip, limit)?
+    }
+    fn insert(name: str, key: str, value: std.json.Value) fails { vamp_mongodb.Error } {
+        let start = std.sys.Clock.now()
+        defer Meter.finish(start)
+        vamp_mongodb.Session.insert(name, key, value)?
+    }
+    fn put(name: str, key: str, value: std.json.Value) fails { vamp_mongodb.Error } {
+        let start = std.sys.Clock.now()
+        defer Meter.finish(start)
+        vamp_mongodb.Session.put(name, key, value)?
+    }
+    fn update_one(name: str, key: str, guard: std.json.Value, change: std.json.Value) fails { vamp_mongodb.Error } {
+        let start = std.sys.Clock.now()
+        defer Meter.finish(start)
+        vamp_mongodb.Session.update_one(name, key, guard, change)?
+    }
+    fn commit() fails { vamp_mongodb.Error } {
+        let start = std.sys.Clock.now()
+        defer Meter.finish(start)
+        vamp_mongodb.Session.commit()?
+    }
+    ..
+}
+
+priv fn trial_action(req: http.Request, host: str, action: str)
+    -> http.Response needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Clock, std.sys.Random } {
+    if action != "discover" && action != "matches" && action != "conversation" &&
+        action != "decide" && action != "send" && action != "block" { return http.Response.status(404) }
+    let count = std.sync.Atomic.new<u64>(0)
+    let elapsed = std.sync.Atomic.new<u64>(0)
+    measured_action(req, host, action, count, elapsed)
+}
+
+priv fn measured_action(req: http.Request, host: str, action: str,
+                        count: std.sync.Atomic<u64>, elapsed: std.sync.Atomic<u64>)
+    -> http.Response needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Clock, std.sys.Random } {
+    let response = provide { Measure(count, elapsed) } { dating_action(req, host, action, false) }
+    response.with_header("X-Bench-Calls", "${count.load(.SeqCst)}")
+        .with_header("X-Bench-Ns", "${elapsed.load(.SeqCst)}")
+}

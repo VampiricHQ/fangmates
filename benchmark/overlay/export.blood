@@ -1,0 +1,81 @@
+namespace fangmates
+
+@derive(Copy, sql.Row)
+priv struct TrialChoice { actor: i64, target: i64, liked: bool }
+
+// The command runs after the service stops and opens a new connection.
+// Check the trial schema and reject any state the protocol cannot represent.
+// Never serialize a session, hidden field, message or moderation report.
+priv fn bench_snapshot(pg: bool) -> str needs { sql.Db } fails { sql.Error } {
+    if !schema_ready(pg)? || sql"SELECT COUNT(*) FROM rooms".scalar<i64>()? != 1 ||
+       sql"SELECT COUNT(*) FROM rooms WHERE id=1".scalar<i64>()? != 1 ||
+       sql"SELECT COUNT(*) FROM messages".scalar<i64>()? != 0 ||
+       sql"SELECT COUNT(*) FROM matches WHERE blocked<>0 OR room_id<>1".scalar<i64>()? != 0 ||
+       sql"SELECT COUNT(*) FROM decisions WHERE room_id<>1".scalar<i64>()? != 0 ||
+       sql"SELECT COUNT(*) FROM play_reports".scalar<i64>()? != 0 { fail .Usage }
+
+    let out = std.bytes.Bytes.new()
+    let last = 0i64
+    loop {
+        let page = sql"SELECT id,name,age,home,bio,interest,first_date FROM members
+            WHERE id>$last ORDER BY id LIMIT 256".query_as<Profile>()?
+        if page.is_empty() { break }
+        for p in page {
+            last = p.id
+            snapshot_line(mut out, TrialRecord { entity: "member", id: p.id, value: p.name.clone(),
+                detail: "${p.age}", home: p.home.clone(), bio: p.bio.clone(),
+                interest: p.interest.clone(), first_date: p.first_date.clone() })
+        }
+    }
+    if last > 10_000 || last < 1 || sql"SELECT COUNT(*) FROM members WHERE id<1".scalar<i64>()? != 0 ||
+       sql"SELECT COUNT(*) FROM decisions WHERE actor<1 OR actor>$last".scalar<i64>()? != 0 ||
+       sql"SELECT COUNT(*) FROM matches WHERE lo<1 OR lo>$last".scalar<i64>()? != 0 { fail .Usage }
+
+    // Bound each intermediate result even when the fixture is much larger
+    // than the quick check. Keep every physical row for duplicate detection.
+    let start = 1i64
+    let width = if sql.Db.dialect() == .Mysql { 16i64 } else { 100i64 }
+    while start <= last {
+        let end = start + width - 1
+        let choices = sql"SELECT actor,target,liked FROM decisions WHERE actor BETWEEN $start AND $end
+            ORDER BY actor,target".query_as<TrialChoice>()?
+        for choice in choices {
+            snapshot_line(mut out, TrialRecord { entity: "decision", actor: choice.actor, target: choice.target,
+                value: if choice.liked { "like" } else { "pass" } })
+        }
+        start = end + 1
+    }
+    start = 1
+    while start <= last {
+        let end = start + width - 1
+        let matches = sql"SELECT lo,hi FROM matches WHERE lo BETWEEN $start AND $end ORDER BY lo,hi".query_as<BenchPair>()?
+        for edge in matches {
+            snapshot_line(mut out, TrialRecord { entity: "match", actor: edge.lo, target: edge.hi })
+        }
+        start = end + 1
+    }
+    out.into_str_lossy()
+}
+
+priv fn export_target(args: [str], mysql: bool) -> str fails { sql.Error } {
+    if args.len() != 3 || args[1] != "--database" { fail .Usage }
+    let options = boot_options(["db", "status", "--database", args[2].clone()], mysql) ?? fail sql.Error.Usage
+    options.database.clone()
+}
+
+priv fn export_primary(args: [str]) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots }
+    fails { sql.Error, std.sys.IoError } {
+    let path = export_target(args, false)?
+    if path.starts_with("pg:") {
+        let pool = pg_config(path)?
+        provide { sql.pg.Open(pool) } { bench_snapshot(true)? }
+    } else {
+        if !vamp_hemocortex.remote(path) && !std.sys.Fs.exists(path)? { fail sql.Error.Usage }
+        if vamp_hemocortex.selected(path) {
+            provide { vamp_hemocortex.Open(path) } { bench_snapshot(false)? }
+        } else {
+            provide { sql.sqlite.Open(path, .{}) } { bench_snapshot(false)? }
+        }
+    }
+}

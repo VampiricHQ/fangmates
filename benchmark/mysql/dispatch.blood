@@ -5,6 +5,13 @@ namespace fangmates
 pub fn bench_mysql(args: [str]) -> u8
     needs { sql.Db, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll,
             std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+    if !args.is_empty() && args[0] == "bench-export" {
+        let _ = export_target(args, true) ?? return report(2, "invalid export arguments")?
+        let _ = mysql_settings() ?? return report(1, "invalid MySQL settings")?
+        let snapshot = bench_snapshot(false) ?? return report(1, "invalid benchmark export")?
+        std.sys.Stdio.write_out_no_sigpipe(snapshot)?
+        return 0
+    }
     if args.is_empty() || args[0] != "bench-import" { return mysql_run(args)? }
     let scale = bench_import(args, true, |_path: str, csv: str, scale: BenchScale| -> std.bytes.Bytes {
         let _ = mysql_settings()?

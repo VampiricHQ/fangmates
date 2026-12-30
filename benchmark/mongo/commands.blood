@@ -1,0 +1,57 @@
+namespace fangmates_mongo
+
+priv fn bench_options(args: [str]) -> HttpOptions fails { vamp_mongodb.Error } {
+    if args.len() < 3 { fail .Configuration }
+    if args[0] == "server" || (args[0] == "db" && args[1] == "prepare") {
+        return http_options(args)?
+    }
+    if args[1] != "--database" { fail .Configuration }
+    if args[0] == "bench-import" {
+        if args.len() != 7 || args[3] != "--fixture" || args[5] != "--roster" ||
+            !args[4].starts_with("/") || !args[6].starts_with("/") { fail .Configuration }
+    } else if args[0] != "bench-export" || args.len() != 3 { fail .Configuration }
+    let options = http_options(["db", "prepare", "--database", args[2].clone()])?
+    options.command = args[0].clone()
+    move options
+}
+
+priv fn require_trial_schema() needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    if record<Fixture>("fixtures", "F03")? != .Some(Fixture { version: 1, seed: 1 }) { fail .Document }
+}
+
+priv fn require_trial() needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    require_trial_schema()?
+    let count = record<i64>("fixtures", "members")? ?? fail vamp_mongodb.Error.Document
+    if count != 100 && count != 10_000 { fail .Document }
+}
+
+priv fn bench_run(options: HttpOptions, signals: std.sys.SignalWatcher, args: [str]) -> u8
+    needs { BuildInfo, vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Fs, std.sys.Clock, std.sys.Random,
+            std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { vamp_mongodb.Error, std.sys.IoError, http.RouteConflict } {
+    if options.command == "prepare" { return run(options, signals)? }
+    provide { vamp_mongodb.Checkout(false) } {
+        inspect_replica()?
+        if options.command == "bench-import" {
+            require_trial_schema()?
+            if profiles()? != cast() || vamp_mongodb.Session.get("fixtures", "members")? is .Some(_) ||
+                !vamp_mongodb.Session.find("pairs", json("{}")?, [.{ field: "lo" }], 0, 1)?.is_empty() ||
+                !vamp_mongodb.Session.find("visitors", json("{}")?, [.{ field: "actor" }], 0, 1)?.is_empty() ||
+                !vamp_mongodb.Session.find("messages", json("{}")?, [.{ field: "id" }], 0, 1)?.is_empty() { fail .Document }
+        } else { require_trial()? }
+    }
+    if options.command == "server" { serve(options, signals)? }
+    else if options.command == "bench-import" {
+        let n = trial_import(args[4], args[6])?
+        let decisions = if n == 100 { 900i64 } else { 240_000i64 }
+        std.sys.Stdio.write_out_no_sigpipe("{\"members\":$n,\"sessions\":${n*2},\"decisions\":$decisions,\"matches\":$n}\n")?
+    } else {
+        let text = provide { vamp_mongodb.Checkout(true) } {
+            let snapshot = trial_snapshot()?
+            vamp_mongodb.Session.commit()?
+            move snapshot
+        }
+        std.sys.Stdio.write_out_no_sigpipe(text)?
+    }
+    0
+}

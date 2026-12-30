@@ -41,8 +41,11 @@ test "same-room real sessions use distinct CSRF tokens and cannot switch actors"
         let _ = follow(jars[0], like)
         let _ = read_page(jars[1], "/?target=22", 404)
         let sol = read_page(jars[2], "/?target=11")
-        let chat = follow(jars[2], rendered(sol, "/decisions", "choice", "like"))
+        let reciprocal = rendered(sol, "/decisions", "choice", "like")
+        let chat = follow(jars[2], reciprocal)
         assert chat.contains("Signed in as Sol") && chat.contains("Mutual match")
+        assert follow(jars[0], like).contains("Mutual match")
+        assert follow(jars[2], reciprocal).contains("Mutual match")
         let _ = read_page(jars[1], "/matches/22")
         let _ = read_page(jars[4], "/matches/11", 404)
         let _ = follow(jars[4], rendered(chat, "/matches/11/messages", "", "", "Midnight coffee?"), 403)
@@ -54,5 +57,19 @@ test "same-room real sessions use distinct CSRF tokens and cannot switch actors"
         assert sql"SELECT COUNT(*) FROM matches".scalar<i64>()? == 1
         assert sql"SELECT COUNT(*) FROM decisions".scalar<i64>()? == 2
         assert sql"SELECT COUNT(*) FROM messages".scalar<i64>()? == 0
+        let snapshot = bench_snapshot(false)?
+        assert !snapshot.contains("cookie") && !snapshot.contains("token") && !snapshot.contains(token)
+        assert snapshot.split("\n").len() == 7
+        assert snapshot.count("\"entity\":\"decision\"") == 2
+        assert snapshot.count("\"entity\":\"match\"") == 1
+        assert snapshot.count("\"value\":\"like\"") == 2
+        let _ = sql"UPDATE matches SET blocked=11 WHERE room_id=1".exec()?
+        assert (try bench_snapshot(false)) is .Err(.Usage)
+        let _ = sql"UPDATE matches SET blocked=0 WHERE room_id=1".exec()?
+        let _ = sql"INSERT INTO messages(room_id,lo,hi,author,nonce,body) VALUES (1,11,22,11,'k','private')".exec()?
+        assert (try bench_snapshot(false)) is .Err(.Usage)
+        let _ = sql"DELETE FROM messages".exec()?
+        let _ = sql"INSERT INTO rooms(id,expires) VALUES (2,$deadline)".exec()?
+        assert (try bench_snapshot(false)) is .Err(.Usage)
     }
 }

@@ -33,10 +33,10 @@ test "only the explicit test build enables shared race seats" {
     assert !build_mode(["--race", "--test"]) && !build_mode(["--test"])
 }
 
-priv fn stage(dir: str, lock: bool, race: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn stage(dir: str, lock: bool, race: bool, bench: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
     sources("mongodb/http", dir)?
     // The public demo has no runtime switch for the isolated shared race.
-    let database = if race { "fangmates_http_race" } else { "fangmates_http" }
+    let database = if bench { "fangmates_bench" } else if race { "fangmates_http_race" } else { "fangmates_http" }
     std.sys.write_text("$dir/mode.blood",
         "namespace fangmates_mongo\npriv const RACE_BUILD: bool = $race\npriv const DATABASE: str = \"$database\"\n")?
     copy_source("mongodb/http/workspace.blood", "$dir/workspace.blood")?
@@ -46,16 +46,20 @@ priv fn stage(dir: str, lock: bool, race: bool) needs { std.sys.Fs } fails { std
     sources("mongodb/vendor/vamp_mongodb", "$dir/vendor/vamp_mongodb")?
     sources("mongodb/app/models", "$dir/app/models")?
     sources("mongodb/db", "$dir/db")?
-    sources("mongodb/http/test", "$dir/test")?
+    if !bench { sources("mongodb/http/test", "$dir/test")? }
     sources("app/views", "$dir/app/views")?
     copy_source("test/fixtures/requests_tests.blood", "$dir/test/requests_tests.blood")?
+    if bench { stage_benchmark(dir)? }
 }
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random }
     fails { std.sys.IoError, std.os.Errno } {
-    let args = std.os.args()
+    let flags = std.os.args()
+    let bench = !flags.is_empty() && flags[0] == "--benchmark"
+    let args = if bench { flags[1..flags.len()] } else { flags[0..flags.len()] }
     let lock = args == ["--lock"]
     let race = build_mode(args)
+    if bench && (lock || race) { return 2 }
     let command = std.sys.command("blood")
     let root = std.sys.Fs.resolve(".")?
     if lock { command.args = ["pkg", "lock"] }
@@ -63,15 +67,15 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Ra
     else if args == ["--check"] { command.args = ["check", "--frozen"] }
     else if args == ["--lint"] { command.args = ["lint", "--frozen"] }
     else if args.is_empty() || args == ["--release"] || race {
-        let binary = if race { "mongo_race" } else { "mongo_demo" }
+        let binary = if bench { "bench_mongo" } else if race { "mongo_race" } else { "mongo_demo" }
         command.args = ["build", "fangmates_mongo.main", "--frozen", "-o", "$root/tmp/$binary"]
-        if args.contains("--release") { command.args.push("--release") }
+        if flags.contains("--release") { command.args.push("--release") }
     } else { return 2 }
     std.sys.Fs.make_dir_all("$root/tmp")?
     let dir = "$root/tmp/mongo-${std.enc.hex_str(std.sys.Random.bytes(12)?)}"
     std.sys.Fs.create_dir_mode(dir, 448)?
     defer { let _ = try std.sys.Fs.remove_tree(dir) }
-    stage(dir, lock, race)?
+    stage(dir, lock, race, bench)?
     command.cwd = dir.clone()
     command.stdout = .Inherit
     command.stderr = .Inherit
@@ -80,4 +84,42 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Ra
     if result.status != .Code(0) { return 1 }
     if lock { copy_source("$dir/package.lock", "mongodb/http/package.lock")? }
     0
+}
+
+// Only the explicitly requested local comparison executable can load the
+// shared fixture or use its roster. Apply every edit to the temporary copy.
+priv fn patch(path: str, before: str, after: str)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let source = std.sys.Fs.read_text(path) ?? fail std.sys.io(.Invalid, path)
+    if source.count(before) != 1 { fail std.sys.io(.Invalid, "benchmark overlay drift in $path") }
+    std.sys.write_text(path, source.replace(before, after))?
+}
+
+priv fn stage_benchmark(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    sources("benchmark/mongo", dir)?
+    let records = std.sys.Fs.read_text("benchmark/overlay/records.blood") ?? fail std.sys.io(.Invalid, "records")
+    std.sys.write_text("$dir/records.blood", records.replace("namespace fangmates\n", "namespace fangmates_mongo\n"))?
+    patch("$dir/main.blood", "http_options(std.os.args())", "bench_options(std.os.args())")?
+    patch("$dir/main.blood", "run(options, signals)?", "bench_run(options, signals, std.os.args())?")?
+    patch("$dir/server.blood", "require_fixture()?", "require_trial()?")?
+    patch("$dir/server.blood", "dating_action(req, config.host, action, config.shared)", "trial_action(req, config.host, action)")?
+    patch("$dir/fixture.blood", "field: \"room_id\"}], true", "field: \"room_id\"}], false")?
+    patch("$dir/fixture.blood", "require_fixture()?", "require_trial_schema()?")?
+    patch("$dir/sandbox.blood", "id == 11 || id == 22 || id == 33", "id > 0 && id <= 10_000")?
+    patch("$dir/app/views/profiles.blood", "cast_controls(v, cast, shared)", "bench_account(v, cast, shared)")?
+    patch("$dir/app/views/profiles.blood", "2 profiles left", "More profiles")?
+    patch("$dir/app/views/profiles.blood", "Private sandbox", "Isolated trial")?
+    patch("$dir/requests.blood", "let members = profiles()?", "let members = trial_cast(v, action, req)?")?
+    patch("$dir/requests.blood", "let friends = partners(room, actor, members)?", "let friends = trial_friends(room, actor)?")?
+    patch("$dir/requests.blood", "discover_view(v, discover(room, actor)?)", "let cards = trial_deck(actor, req)?
+        if cards.is_empty() && !req.query().is_empty() { return http.Response.status(404) }
+        discover_view(v, cards)")?
+    patch("$dir/requests.blood", "if !member(other)", "if !member(other) || record<Profile>(\"members\", \"$$other\")? is .None")?
+    patch("$dir/requests.blood", "let row = slot(room, actor, target)? ?? fail vamp_mongodb.Error.Document",
+        "let row = review_pair(room, actor, target)?")?
+    patch("$dir/requests.blood", "let visitor = arrive(key, now)?", "let visitor = lookup(key, now)? ?? return http.Response.status(403)")?
+    patch("$dir/requests.blood", "needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Random } fails",
+        "needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Random, std.sys.Clock, Meter } fails")?
+    patch("$dir/requests.blood", "vamp_mongodb.Checkout(true) }", "vamp_mongodb.Checkout(true), TimedSession }")?
+    patch("$dir/requests.blood", "std.sys.Clock, std.sys.Random } {", "std.sys.Clock, std.sys.Random, Meter } {")?
 }

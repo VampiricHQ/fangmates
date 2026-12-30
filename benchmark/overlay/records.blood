@@ -1,0 +1,15 @@
+namespace fangmates
+
+// Protocol v3 compares natural relationship keys. There is no fixture
+// timestamp or synthetic edge ID in the application storage model.
+@derive(std.Json)
+priv struct TrialRecord {
+    entity: str, id: i64 = 0, actor: i64 = 0, target: i64 = 0,
+    value: str = "", detail: str = "", home: str = "", bio: str = "",
+    interest: str = "", first_date: str = "",
+}
+
+priv fn snapshot_line(mut output: std.bytes.Bytes, row: TrialRecord) {
+    output.push_str(std.json.encode(row))
+    output.push_str("\n")
+}

@@ -1,0 +1,85 @@
+namespace fangmates_mongo
+
+priv const EPOCH: i64 = 1_735_689_600
+
+test "benchmark accepts explicit local targets only" {
+    assert bench_options(["bench-export", "--database", "mongo:27111"])?.command == "bench-export"
+    assert (try bench_options(["bench-import", "--database", "mongo:27111"])) is .Err(.Configuration)
+    assert (try bench_options(["bench-export", "--database", "db"])) is .Err(.Configuration)
+    assert (try bench_options(["db", "verify", "--database", "mongo:27111"])) is .Err(.Configuration)
+    assert (try bench_options(["bench-import", "--database", "mongo:27111", "--fixture", "relative",
+        "--roster", "/trial/json"])) is .Err(.Configuration)
+    assert (try trial_members(std.bytes.of_str("unknown").view_of())) is .Err(.Document)
+}
+
+test "a reciprocal decision produces two votes and one match, in either order" {
+    for first in [true, false] {
+        let p = Pair { room_id: 1, lo: 11, hi: 22, lo_vote: 1, hi_vote: 1, lo_result: first,
+            hi_result: !first, matched: true, match_event: "Matched" }
+        let out = std.bytes.Bytes.new()
+        export_pair(mut out, p)?
+        let text = out.into_str_lossy()
+        assert text.count("\"entity\":\"decision\"") == 2
+        assert text.count("\"value\":\"like\"") == 2
+        assert text.count("\"entity\":\"match\"") == 1
+        assert !text.contains("handle") && !text.contains("token")
+        let rejected = std.bytes.Bytes.new()
+        p.matched = false
+        assert (try export_pair(mut rejected, p)) is .Err(.Document)
+        p.matched = true
+        p.blocked = true
+        assert (try export_pair(mut rejected, p)) is .Err(.Document)
+    }
+}
+
+@timeout(ms: 60_000)
+test "optional MongoDB fixture reopens one match after replay and refuses a note from another chat" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, std.sys.Clock.Live, vamp_mongodb.Native } {
+        let inputs = std.sys.Env.var("FANGMATES_BENCH_INPUTS") ?? ""
+        let port = std.sys.Env.var("VAMP_TEST_MONGO_PORT") ?? ""
+        if inputs.is_empty() || port.is_empty() {
+            std.r#test.skip("needs independent quick CSV and a disposable local replica")
+        }
+        let uri = local_uri(port)?
+        let nonce = std.enc.hex_str(std.sys.Random.bytes(12)?)
+        let database = "fangmates_bench_$nonce"
+        let file = "${std.sys.Fs.resolve(".")?}/$nonce.jsonl"
+        defer { let _ = try std.sys.Fs.remove(file) }
+        vamp_mongodb.initialize()
+        defer vamp_mongodb.shutdown()
+        provide { vamp_mongodb.Pooled(uri, database, 2), Application(.{ endpoints: routes() }) } {
+            assert prepare()? == 1
+            assert (try ready()) is .Err(.Document)
+            assert trial_import("$inputs/fangmates-quick.csv", file)? == 100
+            assert ready()?
+            let lines = std.sys.Fs.read_text(file)?.split("\n")
+            assert lines.len() == 201
+            let visitors = Vec.new<VisitorJar>()
+            for id in [11u64,22,33] {
+                let lane = std.json.decode<TrialSession>(lines[(id - 1) * 2]) ?? fail vamp_mongodb.Error.Document
+                assert lane.actor == id.to_i64()
+                visitors.push(VisitorJar { cookie: "fangmates=${lane.cookie}" })
+            }
+            assert http.call(.Get, "/").status == 403
+            let mira = rendered(read_page(visitors[0], "/?target=22"), "/decisions", "choice", "like")
+            let sol = rendered(read_page(visitors[1], "/?target=11"), "/decisions", "choice", "like")
+            let _ = follow(visitors[1], mira, 403)
+            assert follow(visitors[0], mira).contains("Discover")
+            let _ = read_page(visitors[1], "/matches/11", 404)
+            assert follow(visitors[1], sol).contains("Mutual match")
+            assert follow(visitors[0], mira).contains("Mutual match")
+            assert follow(visitors[1], sol).contains("Mutual match")
+            let _ = read_page(visitors[0], "/?target=22", 404)
+            let _ = read_page(visitors[2], "/matches/11", 404)
+            let note = rendered(read_page(visitors[2], "/matches/34"), "/matches/34/messages", "", "", "Hello")
+            let _ = follow(visitors[2], Submission { path: "/matches/11/messages", fields: note.fields.clone() }, 404)
+        }
+        provide { vamp_mongodb.Pooled(uri, database, 2), vamp_mongodb.Checkout(true) } {
+            let text = trial_snapshot()?
+            assert text.count("\"entity\":\"decision\"") == 902
+            assert text.count("\"entity\":\"match\"") == 101
+            assert text.count("\"entity\":\"member\"") == 100
+            vamp_mongodb.Session.commit()?
+        }
+    }
+}

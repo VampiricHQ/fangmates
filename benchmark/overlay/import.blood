@@ -216,6 +216,11 @@ priv fn bench_primary(path: str, csv: str, scale: BenchScale) -> std.bytes.Bytes
 pub fn bench_main(args: [str]) -> u8
     needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll,
             std.sys.Random, std.sys.Dns, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+    if !args.is_empty() && args[0] == "bench-export" {
+        let snapshot = export_primary(args) ?? return report(1, "invalid benchmark export")?
+        std.sys.Stdio.write_out_no_sigpipe(snapshot)?
+        return 0
+    }
     if args.is_empty() || args[0] != "bench-import" { return run(args)? }
     let scale = bench_import(args, false, |path: str, csv: str, scale: BenchScale| -> std.bytes.Bytes {
         bench_primary(path, csv, scale)?

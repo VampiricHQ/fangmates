@@ -1,0 +1,77 @@
+namespace fangmates_mongo
+
+priv fn bench_account(v: Visitor, cast: [Profile], _shared: bool) -> html.Html {
+    html"""
+        <h2>Signed in as ${name_for(cast, current_member(v))}</h2>
+        <p>Only mutual matches can exchange notes.</p>
+        """
+}
+
+// Materialize an undecided pair lazily, inside the same snapshot
+// transaction as the guarded decision. Two concurrent first actions
+// contend on the canonical key. An aborted insert is safe to retry.
+priv fn review_pair(room: i64, actor: i64, target: i64) -> Pair
+    needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    if slot(room, actor, target)? is .Some(row) { return row }
+    let (lo, hi) = pair(actor, target)
+    let row = Pair { room_id: room, lo, hi }
+    vamp_mongodb.Session.insert("pairs", "$room:$lo:$hi", value(row)?)?
+    move row
+}
+
+priv fn trial_cast(v: Visitor, action: str, req: http.Request) -> Vec<Profile>
+    needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let members = Vec.new<Profile>()
+    members.push(record<Profile>("members", "${v.actor}")? ?? fail vamp_mongodb.Error.Document)
+    if action == "conversation" {
+        let other = vamp_web.positive_id(req.param(0) ?? "") ?? return move members
+        if record<Profile>("members", "$other")? is .Some(profile) { members.push(profile) }
+    }
+    move members
+}
+
+priv fn trial_friends(room: i64, actor: i64) -> Vec<Profile>
+    needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let friends = Vec.new<Profile>()
+    let filter = json("{\"value.room_id\":$room,\"value.blocked\":false,\"value.matched\":true,\"$$or\":[{\"value.lo\":$actor},{\"value.hi\":$actor}]}")?
+    loop {
+        let page = rows<Pair>("pairs", filter, [.{field:"lo"}, .{field:"hi"}], friends.len(), 100)?
+        for p in page {
+            let id = if p.lo == actor { p.hi } else { p.lo }
+            friends.push(record<Profile>("members", "$id")? ?? fail vamp_mongodb.Error.Document)
+        }
+        if page.len() < 100 { break }
+    }
+    move friends
+}
+
+priv fn can_review(actor: i64, other: i64) -> bool needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    if actor == other { return false }
+    let p = slot(1, actor, other)? ?? return true
+    if p.lo == actor { p.lo_vote == 0 } else { p.hi_vote == 0 }
+}
+
+priv fn trial_deck(actor: i64, req: http.Request)
+    -> Vec<Profile> needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let cards = Vec.new<Profile>()
+    if !req.query().is_empty() {
+        let q = std.bytes.to_str(req.query()) ?? fail vamp_mongodb.Error.InvalidKey
+        let fields = vamp_web.checked_fields(http.parse_query_pairs(q) ?? fail vamp_mongodb.Error.InvalidKey,
+            ["target"]) ?? fail vamp_mongodb.Error.InvalidKey
+        let other = std.num.parse_i64(fields[0]) ?? fail vamp_mongodb.Error.InvalidKey
+        if member(other) && can_review(actor, other)? {
+            if record<Profile>("members", "$other")? is .Some(p) { cards.push(p) }
+        }
+        return move cards
+    }
+    let offset = 0u64
+    loop {
+        let page = rows<Profile>("members", json("{}")?, [.{field:"id", descending:true}], offset, 64)?
+        offset += page.len()
+        for p in page {
+            if can_review(actor, p.id)? { cards.push(p.clone()) }
+            if cards.len() == 2 { return move cards }
+        }
+        if page.len() < 64 { return move cards }
+    }
+}

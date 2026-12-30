@@ -17,7 +17,7 @@ tmp/bench_app server --database "$trial/trial.db" --port 0 --workers 2
 
 Use the same database argument for every command. A plain file selects SQLite, a path ending in `.hcx` selects embedded Hemocortex, `hc://127.0.0.1:PORT` selects the [standalone listener](../README.md#try-standalone-hemocortex), and `pg:/absolute/path/local.json` selects the application's local PostgreSQL connection. Start a fresh database for each trial, including warmup. Use `fangmates-scored.csv` in place of the quick fixture to import the larger dataset. Do not reuse the resulting database for another trial. After stopping the private processes, discard the entire trial directory and any disposable server database.
 
-The importer checks the exact pinned SHA-256 before loading, refuses an existing roster path and checks the benchmark migration ledger and initial state. One transaction replaces the untouched three-person seed, creates room 1 and imports every profile and relationship. CSV edge IDs and timestamps are protocol metadata. The application stores natural keys for directed choices and canonical matches. All profile text, session handles and CSRF tokens use bound values. The loader groups edges into batches of at most 4,096 using checked, positive integer IDs and fixed SQL boolean literals to stay below the standalone parameter limit. The public migration files and package lock stay unchanged.
+The SQL importer checks the exact pinned SHA-256 before loading, refuses an existing roster path and checks the benchmark migration ledger and initial state. One transaction replaces the untouched three-person seed, creates room 1 and imports every profile and relationship. CSV edge IDs and timestamps are protocol metadata. The application stores natural keys for directed choices and canonical matches. All profile text, session handles and CSRF tokens use bound values. The loader groups edges into batches of at most 4,096 using checked, positive integer IDs and fixed SQL boolean literals to stay below the standalone parameter limit. The public migration files and package lock stay unchanged.
 
 | Fixture | Members | Sessions | Decisions | Matches | Messages |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -77,3 +77,55 @@ The pinned MySQL adapter accepts at most 256 parameters per prepared statement. 
 A local quick check used MySQL 8.4.13 with networking disabled, InnoDB commit flushing and binary log syncing set to 1, binary logging enabled and foreign keys enforced. Preparation applied ten steps, then zero. The first 128-row import exceeded the bind limit and rolled back to the original three members with no room, visitors, decisions or roster. With the smaller batches, the loader created 200 distinct handles and tokens for 100 actors in one room. The private roster had 200 lines and mode 0600.
 
 The one-worker loopback server rendered discovery, allowed a seeded conversation, denied Ren access to Mira’s chat, accepted two reciprocal likes and returned the expected redirects and timing headers. The match remained visible after an application restart. SQL checks found 902 decisions including 202 likes, 101 matches including exactly one active 11–22 pair, and zero messages. A repeat import refused to overwrite the trial. The same executable also imported fresh SQLite and embedded Hemocortex quick fixtures. No scored MySQL window was measured.
+
+## Reopen and compare the stored records
+
+Stop the app and reopen the same disposable trial target in a separate process. Select the executable used for import. A nonzero exit invalidates the snapshot. Use the original session roster only with the HTTP client.
+
+```sh
+tmp/bench_app bench-export --database "$trial/trial.db" > "$trial/state.jsonl"
+```
+
+Each line contains one profile, directed decision or canonical match. The fields are `entity`, `id`, `actor`, `target`, `value`, `detail`, `home`, `bio`, `interest` and `first_date`. Profiles retain all text, with the name in `value` and age in `detail`. Decisions store the actor, target and `like` or `pass`. Matches store the lower and higher IDs. Compare multisets, since document and SQL order may differ. The exporter refuses unexpected rooms, blocked matches or messages. It excludes credentials, visit records and internal request times.
+
+The initial quick export has 1,100 records. After the first full trace expect 1,131 records including exactly one active match for members 11 and 22. Replaying either original like after they match should open their chat and leave that count unchanged. A valid form from Ren’s chat with member 34 must still return 404 when posted to `/matches/11/messages`. These probes run outside the timing window.
+
+## Native SQLite comparison
+
+The ordinary Blood SQLite configuration remains available for functional checks. Use the [native comparison builder](https://github.com/VampiricHQ/vampiric.dev/tree/main/benchmarks/database/sqlite) for the SQLite durability comparison. It links the system SQLite library on Linux and checks WAL, full synchronization, foreign keys, committed reads and a 500 ms busy timeout on every connection. Keep the same fictional fixture and exact HTTP routes.
+
+```sh
+app="$PWD"
+(cd ../vampiric.dev/benchmarks/database/sqlite && blood run build/main.blood -- "$app")
+umask 077
+trial=$(mktemp -d "$app/tmp/benchmark.XXXXXXXX")
+target="$trial/trial.sqlite3"
+tmp/bench_sqlite db prepare --database "$target"
+tmp/bench_sqlite bench-import --database "$target" --fixture "$fixture" --roster "$trial/roster.jsonl"
+tmp/bench_sqlite server --database "$target" --port 0 --workers 2
+```
+
+After shutdown, run `tmp/bench_sqlite bench-export --database "$target"`. Use `tmp/bench_mysql bench-export --database "mysql:$config"` for the MySQL run.
+
+## Native MongoDB comparison
+
+Install the [MongoDB C Driver 2.x and replica prerequisites](../mongodb/README.md). Use a fresh, isolated MongoDB 8.0 primary in the local `vamp_preflight` single-member replica. Set `port` to its loopback port and `fixture` to the absolute CSV path. The disposable replica launcher uses tmpfs and is suitable only for functional testing. Durability trials require persistent storage and independent recovery checks.
+
+```sh
+blood run mongodb/http/build/main.blood -- --benchmark --check
+blood run mongodb/http/build/main.blood -- --benchmark --lint
+blood run mongodb/http/build/main.blood -- --benchmark --test
+blood run mongodb/http/build/main.blood -- --benchmark --release
+umask 077
+trial=$(mktemp -d "$PWD/tmp/benchmark.XXXXXXXX")
+target="mongo:$port"
+tmp/bench_mongo db prepare --database "$target"
+tmp/bench_mongo bench-import --database "$target" --fixture "$fixture" --roster "$trial/roster.jsonl"
+tmp/bench_mongo server --database "$target" --port 0 --workers 2
+```
+
+After shutdown, run `tmp/bench_mongo bench-export --database "$target"`. The private build uses `fangmates_bench` and retains the app’s native MongoDB model, worker dispatch, templates and transaction checks. The visitor room index permits multiple independent sessions. Import writes at most 256 profile or pair units per setup transaction. Each profile also gets two sessions. The last committed marker enables serving and export. Discard the whole trial after a failed import.
+
+Each canonical pair document stores both decisions and the mutual match. A missing pair is created lazily. Concurrent first actions contend on the same key. The native guarded update tests the reverse like and changes the match in the same transaction as the visit revision. Replays inspect their original direction. Requests use snapshot reads, majority acknowledgements and journaling, with one pooled client per worker. The driver disables retryable writes. An uncommitted write conflict can retry up to four times. An unknown commit returns 503 for reconciliation. Timing headers include outer reads, writes and commits across all attempts, excluding pool checkout.
+
+To run the additional live native test, supply `VAMP_TEST_MONGO_PORT` and `FANGMATES_BENCH_INPUTS` to the `--benchmark --test` command. The test creates its own database in the disposable replica. A local MongoDB 8.0.40 quick import produced 1,100 rows identical to the SQL export after sorting. The test checked replays, access denial and reopening a new pool after reciprocal likes. No throughput or power-loss result follows from this check.

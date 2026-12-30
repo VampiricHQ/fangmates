@@ -23,6 +23,12 @@ test "optional v3 quick trace submits 30 rendered decisions through the applicat
         assert (try bench_load(csv, scale, false)) is .Err(.Usage)
         let sessions = roster.split("\n")
         assert sessions.len() == 201
+        let ren = std.json.decode<BenchSession>(sessions[64]) ?? fail sql.Error.Usage
+        assert ren.actor == 33
+        let browser = VisitorJar { cookie: "fangmates=${ren.cookie}" }
+        let wrong_chat = rendered(read_page(browser, "/matches/34"), "/matches/34/messages", "", "", "Hello")
+        let _ = follow(browser, Submission { path: "/matches/11/messages", fields: wrong_chat.fields.clone() }, 404)
+        let _ = read_page(browser, "/matches/11", 404)
         let sol = sql"SELECT first_date FROM members WHERE id=22".scalar<str>()?
         assert sol == "A midnight set at the jazz club, then bagels."
         let trace = std.sys.Fs.read_text("$dir/fangmates-quick.jsonl")?
@@ -64,5 +70,12 @@ test "optional v3 quick trace submits 30 rendered decisions through the applicat
         assert sql"SELECT COUNT(*) FROM matches".scalar<i64>()? == 101
         assert sql"SELECT COUNT(*) FROM matches WHERE lo=11 AND hi=22 AND blocked=0".scalar<i64>()? == 1
         assert sql"SELECT COUNT(*) FROM messages".scalar<i64>()? == 0
+        let state = bench_snapshot(false)?
+        assert state.ends_with("\n") && state.split("\n").len() == 1132
+        assert state.count("\"entity\":\"member\"") == 100
+        assert state.count("\"value\":\"like\"") == 216
+        assert state.count("\"value\":\"pass\"") == 714
+        assert state.count("\"entity\":\"match\"") == 101
+        assert state.contains("A midnight set at the jazz club, then bagels.")
     }
 }
