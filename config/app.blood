@@ -1,6 +1,7 @@
 namespace fangmates
 
 priv struct AppConfig {
+    moderator_digest: str = "",
     host: str = "localhost",
     shared: bool = false,
     postgres: bool = false,

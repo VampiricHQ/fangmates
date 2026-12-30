@@ -28,8 +28,15 @@ priv fn chat_view(v: Visitor, other: i64, cast: [Profile], messages: [Letter], n
     for letter in messages {
         let style = if letter.author == current_member(v) { "note mine" } else { "note" }
         let sender = name_for(cast, letter.author)
+        let report = if v.playing == 1 && letter.author != current_member(v) {
+            html"""
+                <form method="post" action="/reports/${letter.id}">
+                  ${token(v)}<button class="secondary" type="submit">Report note</button>
+                </form>
+                """
+        } else { html.Html.empty() }
         notes.push(html"""
-        <div class="$style"><small>$sender</small><p>${letter.body}</p></div>
+        <div class="$style"><small>$sender</small><p>${letter.body}</p>$report</div>
         """)
     }
     if notes.is_empty() { notes.push(html"""
@@ -37,6 +44,7 @@ priv fn chat_view(v: Visitor, other: i64, cast: [Profile], messages: [Letter], n
         """) }
     let field = if v.playing == 1 {
         html"""
+            <p>Only $name can read your note. Reports send one note to the operator.</p>
             <select name="body" aria-label="Choose a greeting">
               <option>$HELLO</option><option>$YES</option><option>$LATER</option>
             </select>

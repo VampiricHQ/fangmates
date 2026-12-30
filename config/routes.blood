@@ -101,6 +101,7 @@ priv service Handlers {
 
 priv layer Handlers.Local: Handlers needs { sql.Db, std.sys.Random, std.sys.Clock, vamp_web.AssetUrls, vamp_web.Events } {
     fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig) -> http.Response {
+        if action == "moderator" { return moderate(req, config.moderator_digest, config.postgres) }
         if resource == "Fangmates" { return dating_action(req, config, action) }
         // vamp:begin handlers
         // vamp:end handlers
@@ -274,6 +275,8 @@ priv fn dating_routes() -> Vec<Endpoint> {
         .{ method: .Get, pattern: "/", name: "discover", handler: "dating_action" },
         .{ method: .Get, pattern: "/matches", name: "matches", handler: "dating_action" },
         .{ method: .Get, pattern: "/matches/{other}", name: "conversation", handler: "dating_action" },
+        .{ method: .Post, pattern: "/moderator", name: "moderator", handler: "moderate" },
+        .{ method: .Post, pattern: "/reports/{id}", name: "report_note", handler: "dating_action" },
         .{ method: .Post, pattern: "/decisions", name: "decide", handler: "dating_action" },
         .{ method: .Post, pattern: "/matches/{other}/messages", name: "send", handler: "dating_action" },
         .{ method: .Post, pattern: "/matches/{other}/block", name: "block", handler: "dating_action" },

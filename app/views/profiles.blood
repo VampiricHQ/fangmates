@@ -47,7 +47,7 @@ priv fn cast_controls(v: Visitor, cast: [Profile], shared: bool) -> html.Html {
     let public_form = if shared {
         html"""
             <details><summary>Play with others</summary>
-              <p>Join a one-hour room as an assigned character. Visitors can see your matches with them and exchange preset notes. Your private story stays here.</p>
+              <p>Join a one-hour room as an assigned character. Only a mutual match can exchange preset notes with you. Reported notes go to the operator. Your private story stays here.</p>
               <form method="post" action="/join">$hidden<button class="secondary">Join shared playground</button></form>
             </details>
             """

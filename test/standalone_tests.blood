@@ -91,16 +91,19 @@ test "Hemocortex standalone runs the same request journeys and races two separat
         build.timeout_ns = 180_000_000_000
         let result = std.sys.Process.run_status(build)?
         std.r#test.assert_eq(result.stderr, result.status, .Code(0))
-        for scenario in ["private", "shared", "forms", "race"] {
+        let key = std.enc.hex_str(std.sys.Random.bytes(32)?)
+        for scenario in ["moderation", "private", "shared", "forms", "race"] {
             let path = dir.join("$scenario.hcx")?
             let cmd = std.sys.command(exe)
             cmd.args = [path.clone(), "0"]
             let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
             defer child.abort()
             let port = ready(mut child)?
-            let shared = scenario == "shared" || scenario == "race"
-            provide { vamp_hemocortex.Open("hc://127.0.0.1:$port"), Application(.{ shared }, app_routes(false)) } {
+            let shared = scenario == "shared" || scenario == "race" || scenario == "moderation"
+            provide { vamp_hemocortex.Open("hc://127.0.0.1:$port"), Application(.{ shared,
+                      moderator_digest: operator_digest(key) }, app_routes(false)) } {
                 match scenario {
+                    "moderation" => playground_journey(key)?,
                     "private" => verify_match()?,
                     "shared" => verify_shared()?,
                     "forms" => verify_invalid_forms()?,

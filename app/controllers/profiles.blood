@@ -32,7 +32,7 @@ priv fn dating_action(req: http.Request, config: AppConfig, action: str)
             let token = input.form_token ?? return http.Response.status(403)
             sql.tx_write(|mut tx: sql.Tx| -> http.Response {
                 provide { sql.InTx(tx.id()) } {
-                    mysql_writer()?
+                    play_writer(config.postgres)?
                     if config.postgres {
                         // PostgreSQL's immediate mode is READ COMMITTED. Serialize a
                         // browser's requests before validating its current token.
@@ -46,7 +46,7 @@ priv fn dating_action(req: http.Request, config: AppConfig, action: str)
                         let room = current_room(visitor)
                         let _ = sql"SELECT id FROM rooms WHERE id = $room FOR UPDATE".scalar<i64>()?
                     }
-                    change(req, visitor, action, config.shared, now)?
+                    change(req, visitor, action, sharing_open(config.shared)?, now)?
                 }
             })?
         } else {
@@ -54,7 +54,7 @@ priv fn dating_action(req: http.Request, config: AppConfig, action: str)
             let result = sql.tx(|mut tx: sql.Tx| -> http.Response {
                 provide { sql.InTx(tx.id()) } {
                     let visitor = lookup(session.handle, now)? ?? fail sql.Error.NotFound
-                    show_page(visitor, action, req, config.shared)?
+                    show_page(visitor, action, req, sharing_open(config.shared)?)?
                 }
             })?
             if session.handle == key { move result } else {
@@ -88,7 +88,20 @@ priv fn change(req: http.Request, v: Visitor, action: str, shared: bool, now: i6
         change_actor(v, std.num.parse_i64(fields[1]) ?? fail sql.Error.Usage)?
         return redirect("/")
     }
-    if action == "send" || action == "block" { return change_chat(req, v, action)? }
+    if action == "report_note" {
+        if v.playing != 1 { return http.Response.status(404) }
+        let _ = form_fields(req, ["token"])?
+        let item = vamp_web.positive_id(req.param(0) ?? "") ?? fail sql.Error.NotFound
+        let actor = current_member(v)
+        let target = sql"SELECT author FROM messages WHERE room_id=0 AND id=$item AND (lo=$actor OR hi=$actor)"
+            .scalar_opt<i64>()? ?? fail sql.Error.NotFound
+        if actor == target { return http.Response.status(404) }
+        for note in letters(0, actor, target)? {
+            if note.id == item { return file_report(0, 1, item, target, actor, note.body)? }
+        }
+        return http.Response.status(404)
+    }
+    if action == "send" || action == "block" { return change_chat(req, v, action, now)? }
     let _ = form_fields(req, ["token"])?
     match action {
         "reset" => reset_private(v)?,

@@ -87,6 +87,29 @@ priv fn mysql_steps() -> Vec<sql.Migration> {
   CONSTRAINT `paired` FOREIGN KEY (`room_id`, `lo`, `hi`) REFERENCES `matches` (`room_id`, `lo`, `hi`) ON DELETE CASCADE,
   CONSTRAINT `participant` CHECK (((`author` = `lo`) or (`author` = `hi`)))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 7, name: "play_pause", up: "CREATE TABLE `play_pause` (
+  `id` bigint NOT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 8, name: "play_rates", up: "CREATE TABLE `play_rates` (
+  `room` bigint NOT NULL,
+  `actor` bigint NOT NULL,
+  `began` bigint NOT NULL,
+  `used` bigint NOT NULL,
+  PRIMARY KEY (`room`,`actor`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 9, name: "play_reports", up: "CREATE TABLE `play_reports` (
+  `ticket` char(48) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `room` bigint NOT NULL,
+  `kind` bigint NOT NULL,
+  `item` bigint NOT NULL,
+  `author` bigint NOT NULL,
+  `reporter` bigint NOT NULL,
+  `sample` varchar(1400) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `verdict` bigint NOT NULL,
+  PRIMARY KEY (`ticket`),
+  UNIQUE KEY `reported` (`room`,`kind`,`item`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
     ]
 }
 

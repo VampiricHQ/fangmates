@@ -4,7 +4,7 @@ priv const HELLO: str = "Midnight coffee?"
 priv const YES: str = "Meet me under the clock tower."
 priv const LATER: str = "Perhaps another moon."
 
-priv fn change_chat(req: http.Request, v: Visitor, action: str) -> http.Response
+priv fn change_chat(req: http.Request, v: Visitor, action: str, now: i64) -> http.Response
     needs { sql.Db } fails { sql.Error } {
     let other = std.num.parse_i64(req.param(0) ?? "") ?? fail sql.Error.NotFound
     if action == "block" {
@@ -15,6 +15,15 @@ priv fn change_chat(req: http.Request, v: Visitor, action: str) -> http.Response
     let fields = form_fields(req, ["token", "nonce", "body"])?
     let body = fields[2].trim()
     if v.playing == 1 && body != HELLO && body != YES && body != LATER { fail .Usage }
-    send_letter(current_room(v), current_member(v), other, fields[1], body)?
+    let actor = current_member(v)
+    let charge = false
+    if v.playing == 1 {
+        if !matched(0, actor, other)? { fail .NotFound }
+        let nonce = fields[1]
+        charge = sql"SELECT COUNT(*) FROM messages WHERE room_id=0 AND author=$actor AND nonce=$nonce".scalar<i64>()? == 0
+        if charge && !play_available(0, actor, now)? { return play_limit() }
+    }
+    send_letter(current_room(v), actor, other, fields[1], body)?
+    if charge { play_charge(0, actor, now)? }
     redirect("/matches/$other")
 }

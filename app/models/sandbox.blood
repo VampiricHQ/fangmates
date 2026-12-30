@@ -34,6 +34,8 @@ priv fn cycle_expired(now: i64) -> bool needs { sql.Db } fails { sql.Error } {
 
 priv fn expire_rooms(now: i64) needs { sql.Db, std.sys.Random } fails { sql.Error } {
     if cycle_expired(now)? {
+        let _ = sql"DELETE FROM play_rates WHERE room=0".exec()?
+        let _ = sql"DELETE FROM play_reports WHERE room=0".exec()?
         // Old forms cannot operate after the shared cast is replaced.
         let handles = sql"SELECT room_id FROM visitors WHERE seat IS NOT NULL".query_as<Seated>()?
         for row in handles {

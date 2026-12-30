@@ -18,7 +18,7 @@ test "fixture v1 restores the same adult cast and profile order on a new file" {
         for file in ["first.sqlite3", "replay.sqlite3"] {
             let path = temp.join(file)?
             provide { sql.sqlite.Open(path, .{}) } {
-                assert sql.migrate(migrations())? == 2
+                assert sql.migrate(migrations())? == migrations().len()
                 assert sql.migrate(migrations())? == 0
             }
             provide { sql.sqlite.Open(path, .{}) } {

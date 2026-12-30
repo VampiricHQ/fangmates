@@ -12,13 +12,15 @@ test "PostgreSQL Fangmates renders and writes all three request journeys" {
         let password = std.sys.Env.var("FANGMATES_PG_PASSWORD") ?? fail sql.Error.Usage
         let prefix = std.sys.Env.var("FANGMATES_PG_PREFIX") ?? fail sql.Error.Usage
         if prefix.is_empty() || port == 0 || password.is_empty() { fail sql.Error.Usage }
-        for scenario in ["journey", "shared", "forms", "race"] {
+        let operator_key = std.enc.hex_str(std.sys.Random.bytes(32)?)
+        for scenario in ["playground", "journey", "shared", "forms", "race"] {
             let pool = sql.pg.PoolConfig {
                 pg: .{ host: "127.0.0.1", port, user: "fangprobe", password: password.clone(),
                        database: "$prefix$scenario", sslmode: .Disable, connect_timeout_ms: 3000 },
                 max_size: 2, acquire_timeout_ms: 500, test_on_checkout: true,
             }
-            provide { sql.pg.Open(pool), Application(.{ postgres: true, shared: scenario == "shared" || scenario == "race" }, app_routes(false)) } {
+            provide { sql.pg.Open(pool), Application(.{ postgres: true, moderator_digest: operator_digest(operator_key),
+                      shared: scenario == "playground" || scenario == "shared" || scenario == "race" }, app_routes(false)) } {
                 assert sql.Db.dialect() == .Postgres
                 assert sql"SELECT current_setting('fsync')".scalar<str>()? == "on"
                 assert sql"SELECT current_setting('synchronous_commit')".scalar<str>()? == "on"
@@ -27,6 +29,7 @@ test "PostgreSQL Fangmates renders and writes all three request journeys" {
                 if scenario == "shared" { verify_shared(true)? }
                 if scenario == "forms" { verify_invalid_forms(true)? }
                 if scenario == "race" { postgres_race(pool)? }
+                if scenario == "playground" { playground_journey(operator_key, true)? }
                 assert http.call(.Get, "/ready").status == 200
             }
             provide { sql.pg.Open(pool) } {

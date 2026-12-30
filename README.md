@@ -1,5 +1,7 @@
 # Fangmates
 
+[MongoDB model and native replica tests](mongodb/README.md) run separately from the SQL server. See the [shared playground guide](PLAYGROUND.md) for moderation and limits.
+
 A vampire dating demo built in Blood with [Vampiric Web](https://github.com/maplepreneur/vampiric-web).
 Play both sides of a match, exchange notes and check what a third character can see.
 Every profile is fictional and adult. Use invented details only.
@@ -89,7 +91,8 @@ embedded Hemocortex twice.
 
 ### Local shared exercise
 
-For a local, supervised exercise, start the compiled server with shared play enabled.
+Prepare the database and follow the [operator guide](PLAYGROUND.md) to set
+`FANGMATES_MODERATOR` privately before starting the compiled server.
 
 ```sh
 FANGMATES_SHARED=1 tmp/fangmates server --database tmp/demo.sqlite3 --port 0 --workers 2
@@ -101,8 +104,8 @@ the earliest seats first so Mira and Sol can immediately like each other.
 Use **Refresh** to read preset greetings. The shared room lasts one hour
 from its first join. Seats stay reserved until that reset. Leaving returns each
 visitor to their private story. Omit the flag on restart to disable shared play.
-Keep this on loopback. Public moderation, reporting and automatic updates are
-pending.
+Use **Report note** or **Block** within a shared conversation. The operator can
+pause sharing and review reported greetings. Keep this exercise on loopback.
 
 ## How it works
 

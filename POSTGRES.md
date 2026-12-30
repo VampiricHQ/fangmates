@@ -27,9 +27,9 @@ measure throughput.
 
 ## Run another isolated test
 
-Supply four **new empty databases** in one disposable PostgreSQL cluster on
+Supply five **new empty databases** in one disposable PostgreSQL cluster on
 127.0.0.1. The temporary test role is `fangprobe`. A prefix of `trial` uses
-`trialjourney`, `trialshared`, `trialforms` and `trialrace`. The runner does
+`trialplayground`, `trialjourney`, `trialshared`, `trialforms` and `trialrace`. The runner does
 not drop databases. Use a fresh prefix on every invocation.
 
 Set `FANGMATES_PG_PREFIX`, `FANGMATES_PG_PORT` and `FANGMATES_PG_PASSWORD`

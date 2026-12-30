@@ -48,7 +48,7 @@ test "Hemocortex decisions, character switching and escaped notes" {
 
 priv fn verify_match(postgres: bool = false) needs { sql.Db, http.App, std.r#test.Asserts } fails { sql.Error } {
     assert !schema_ready(postgres)?
-    assert sql.migrate(migrations(postgres))? == 2
+    assert sql.migrate(migrations(postgres))? == migrations().len()
     assert sql.migrate(migrations(postgres))? == 0
     assert schema_ready(postgres)?
     assert sql"SELECT COUNT(*) FROM members".scalar<i64>()? == 3

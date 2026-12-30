@@ -27,7 +27,7 @@ priv fn mysql_journey(mut b: MysqlBrowser, restarted: bool)
     let _ = mysql_submit(mut b, rendered(ren, "/actor", "actor", "11"))?
 }
 
-priv fn mysql_shared(mut b: MysqlBrowser)
+priv fn mysql_shared(mut b: MysqlBrowser, key: str)
     needs { std.sys.Net, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
     let home = mysql_request(mut b, "/")?
     let joined = mysql_submit(mut b, rendered(home, "/join"))?
@@ -40,6 +40,10 @@ priv fn mysql_shared(mut b: MysqlBrowser)
     assert thread.contains("Send the first note")
     let _ = mysql_submit(mut other, rendered(thread, "/matches/11/messages", "", "", HELLO), "/matches/11")?
     assert mysql_request(mut b, "/matches/22")?.contains("<p>$HELLO</p>")
+    let received = mysql_request(mut b, "/matches/22")?
+    let _ = mysql_submit(mut b, rendered(received, "/reports/2"))?
+    mysql_hide(b.port, key, HELLO)?
+    assert !mysql_request(mut b, "/matches/22")?.contains("<p>$HELLO</p>")
 }
 
 test "A05 MySQL is explicit and its table ledger rejects different checksums offline" {
@@ -47,7 +51,7 @@ test "A05 MySQL is explicit and its table ledger rejects different checksums off
     assert (try boot_options(target)) is .Err(_)
     assert boot_options(target, true)?.action == .Prepare
     let steps = mysql_steps()
-    assert steps.len() == 6 && steps[0].name == "members"
+    assert steps.len() == 9 && steps[0].name == "members"
     for i in 0..steps.len() {
         assert steps[i].version == (i + 1).to_i64()
         assert !steps[i].up.contains(";") && steps[i].up.contains("ENGINE=InnoDB")

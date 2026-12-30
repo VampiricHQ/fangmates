@@ -5,6 +5,7 @@ priv fn migrations(postgres: bool = false) -> Vec<sql.Migration> {
         // vamp:begin migrations
         members_migration(postgres),
         matching_migration(postgres),
+        playground_schema(postgres),
         // vamp:end migrations
     ]
 }

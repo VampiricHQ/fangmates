@@ -17,7 +17,7 @@ priv fn resume() needs { sql.Db } fails { sql.Error } {
     check((try fangmates.prepare_mysql()) is .Err(.MigrationMismatch { version: 2 }))?
     check(sql"SELECT COUNT(*) FROM mysql_history".scalar<i64>()? == 1)?
     sql.Db.exec_script("ALTER TABLE rooms DROP COLUMN unexpected")?
-    check(fangmates.prepare_mysql()? == 5)?
+    check(fangmates.prepare_mysql()? == 8)?
     check(fangmates.prepare_mysql()? == 0)?
     check(sql"SELECT COUNT(*) FROM members".scalar<i64>()? == 3)?
     check((try sql"INSERT INTO members VALUES (11,'Duplicate',31,'x','x','x','x')".exec()) is .Err(.UniqueViolation))?
