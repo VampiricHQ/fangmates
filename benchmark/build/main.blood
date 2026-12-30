@@ -1,0 +1,94 @@
+namespace fang_bench_build
+
+// The benchmark uses the pinned app sources and dependencies in a disposable
+// workspace. Refuse drift in every splice instead of silently losing a guard.
+priv fn splice(text: str, before: str, after: str) -> str fails { std.sys.IoError } {
+    let hit = text.split_once(before) ?? fail std.sys.io(.Invalid, "benchmark overlay out of date")
+    if hit.after.contains(before) { fail std.sys.io(.Invalid, "ambiguous benchmark overlay") }
+    text.replace(before, after)
+}
+
+test "overlay requires one exact source location" {
+    assert splice("x", "x", "y")? == "y"
+    assert (try splice("x", "a", "b")) is .Err(_)
+    assert (try splice("xx", "x", "y")) is .Err(_)
+}
+
+priv fn overlay(path: str, source: str) -> str fails { std.sys.IoError } {
+    let text = source.clone()
+    if path == "main.blood" {
+        text = splice(text, "run(args)?", "bench_main(args)?")?
+    } else if path == "config/workers.blood" {
+        text = splice(text, "app_action(req, config, table)", "bench_timed(req, config, table)")?
+    } else if path == "db/migrate/002_matching.blood" {
+        // One shared trial room, independent session credentials for every lane.
+        text = splice(text, "room_id \$number PRIMARY KEY REFERENCES rooms(id)", "room_id \$number NOT NULL REFERENCES rooms(id)")?
+        text = splice(text, "handle TEXT NOT NULL UNIQUE", "handle TEXT NOT NULL PRIMARY KEY")?
+    } else if path == "app/controllers/profiles.blood" {
+        text = splice(text, "let key = session_key(input.cookie)", "let key = session_key(input.cookie)
+    if !bench_action(action) { return http.Response.status(404) }
+    if key.is_empty() { return http.Response.status(403) }")?
+        text = splice(text, "arrive(key, now, config.postgres)?", "lookup(key, now)? ?? fail sql.Error.NotFound")?
+        text = splice(text, "if other != 11 && other != 22 && other != 33",
+            "if !bench_member(other)?")?
+        text = splice(text, "let cast = profiles()?", "let cast = bench_cast(v, action, req)?")?
+        text = splice(text, "discover(current_room(v), current_member(v))?", "bench_deck(v, req)?")?
+    } else if path == "app/models/profile.blood" {
+        text = splice(text, "d.target IS NULL ORDER BY \$order", "d.target IS NULL ORDER BY \$order LIMIT 2")?
+    } else if path == "app/views/profiles.blood" {
+        text = splice(text, "cast_controls(v, cast, shared)", "bench_account(v, cast, shared)")?
+        text = splice(text, "2 profiles left", "More profiles")?
+        text = splice(text, "Private sandbox", "Isolated trial")?
+    }
+    move text
+}
+
+priv fn copy_file(src: str, dst: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(src, 4_194_304)?
+    let text = bytes.to_str() ?? fail std.sys.io(.Invalid, src)
+    std.sys.Fs.make_dir_all(std.path.parent(dst) ?? fail std.sys.io(.Invalid, dst))?
+    std.sys.write_text(dst, overlay(src, text)?)?
+}
+
+priv fn stage(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for name in ["main.blood", "workspace.blood", "package.blood", "package.lock"] {
+        copy_file(name, "$dir/$name")?
+    }
+    for path in ["vendor/vamp_web", "vendor/vamp_server", "shared", "clients/mysql", "lib/standalone",
+                 "config", "config/environments", "app/controllers", "app/jobs", "app/models", "app/views",
+                 "db", "db/migrate", "benchmark/overlay"] {
+        for file in std.sys.Fs.list(path)? {
+            if file.kind == .File && file.name.ends_with(".blood") {
+                let name = "$path/${file.name}"
+                copy_file(name, "$dir/$name")?
+            }
+        }
+    }
+    copy_file("test/fixtures/requests_tests.blood", "$dir/test/requests_tests.blood")?
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno } {
+    let args = std.os.args()
+    let command = std.sys.command("blood")
+    let root = std.sys.Fs.resolve(".")?
+    if args == ["--test"] { command.args = ["test", "--frozen", "--engine", "native"] }
+    else if args == ["--check"] { command.args = ["check", "--frozen"] }
+    else if args == ["--lint"] { command.args = ["lint", "--frozen"] }
+    else if args.is_empty() || args == ["--release"] {
+        command.args = ["build", "fangmates.main", "--frozen", "-o", "$root/tmp/bench_app"]
+        if args.contains("--release") { command.args.push("--release") }
+    } else { return 2 }
+    std.sys.Fs.make_dir_all("$root/tmp")?
+    let dir = "$root/tmp/trial-${std.enc.hex_str(std.sys.Random.bytes(12)?)}"
+    std.sys.Fs.create_dir_mode(dir, 448)?
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    stage(dir)?
+    command.cwd = dir.clone()
+    command.stdout = .Inherit
+    command.stderr = .Inherit
+    command.timeout_ns = 600_000_000_000
+    let result = std.sys.Process.run_status(command)?
+    if result.status != .Code(0) { return 1 }
+    0
+}
