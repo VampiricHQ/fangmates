@@ -6,7 +6,7 @@ priv fn copy_source(source: str, target: str) needs { std.sys.Fs } fails { std.s
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(source, 4_194_304)?
     let text = bytes.to_str() ?? fail std.sys.io(.Invalid, source)
     std.sys.Fs.make_dir_all(std.path.parent(target) ?? fail std.sys.io(.Invalid, target))?
-    if source.starts_with("app/views/") || source.starts_with("test/fixtures/") {
+    if source.starts_with("app/pages/") || source.starts_with("test/sample_data/") {
         // Use the app's exact templates and browser test client in the
         // standalone Mongo package. Only their package namespace changes.
         if !text.starts_with("namespace fangmates\n") { fail std.sys.io(.Invalid, source) }
@@ -41,14 +41,14 @@ priv fn stage(dir: str, lock: bool, race: bool, bench: bool) needs { std.sys.Fs 
         "namespace fangmates_mongo\npriv const RACE_BUILD: bool = $race\npriv const DATABASE: str = \"$database\"\n")?
     copy_source("mongodb/http/workspace.blood", "$dir/workspace.blood")?
     if !lock { copy_source("mongodb/http/package.lock", "$dir/package.lock")? }
-    sources("vendor/vamp_web", "$dir/vendor/vamp_web")?
-    sources("vendor/vamp_server", "$dir/vendor/vamp_server")?
+    sources("framework/vamp_web", "$dir/framework/vamp_web")?
+    sources("framework/vamp_server", "$dir/framework/vamp_server")?
     sources("mongodb/vendor/vamp_mongodb", "$dir/vendor/vamp_mongodb")?
-    sources("mongodb/app/models", "$dir/app/models")?
-    sources("mongodb/db", "$dir/db")?
+    sources("mongodb/app/data", "$dir/app/data")?
+    sources("mongodb/database", "$dir/database")?
     if !bench { sources("mongodb/http/test", "$dir/test")? }
-    sources("app/views", "$dir/app/views")?
-    copy_source("test/fixtures/requests_tests.blood", "$dir/test/requests_tests.blood")?
+    sources("app/pages", "$dir/app/pages")?
+    copy_source("test/sample_data/requests_tests.blood", "$dir/test/requests_tests.blood")?
     if bench { stage_benchmark(dir)? }
 }
 
@@ -106,9 +106,9 @@ priv fn stage_benchmark(dir: str) needs { std.sys.Fs } fails { std.sys.IoError }
     patch("$dir/fixture.blood", "field: \"room_id\"}], true", "field: \"room_id\"}], false")?
     patch("$dir/fixture.blood", "require_fixture()?", "require_trial_schema()?")?
     patch("$dir/sandbox.blood", "id == 11 || id == 22 || id == 33", "id > 0 && id <= 10_000")?
-    patch("$dir/app/views/profiles.blood", "cast_controls(v, cast, shared)", "bench_account(v, cast, shared)")?
-    patch("$dir/app/views/profiles.blood", "2 profiles left", "More profiles")?
-    patch("$dir/app/views/profiles.blood", "Private sandbox", "Isolated trial")?
+    patch("$dir/app/pages/profiles.blood", "cast_controls(v, cast, shared)", "bench_account(v, cast, shared)")?
+    patch("$dir/app/pages/profiles.blood", "2 profiles left", "More profiles")?
+    patch("$dir/app/pages/profiles.blood", "Private sandbox", "Isolated trial")?
     patch("$dir/requests.blood", "let members = profiles()?", "let members = trial_cast(v, action, req)?")?
     patch("$dir/requests.blood", "let friends = partners(room, actor, members)?", "let friends = trial_friends(room, actor)?")?
     patch("$dir/requests.blood", "discover_view(v, discover(room, actor)?)", "let cards = trial_deck(actor, req)?

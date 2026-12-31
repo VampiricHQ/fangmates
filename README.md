@@ -72,7 +72,7 @@ The application prints its own HTTP port. Open that port in the browser.
 Run both services on the same machine. The database listener is for local
 testing and has no public authentication endpoint.
 
-Use a fresh browser profile for this database. Repeat the same match steps, stop the app and then the database, restart the database first and reopen the app. Reload in that second profile to check your note. Run `blood test --frozen --engine native test/tutorial_tests.blood` to replay both restarts. Trace the [tutorial](test/tutorial_tests.blood) through the [controller](app/controllers/profiles.blood), [decision model](app/models/decision.blood) and [matching migration](db/migrate/002_matching.blood).
+Use a fresh browser profile for this database. Repeat the same match steps, stop the app and then the database, restart the database first and reopen the app. Reload in that second profile to check your note. Run `blood test --frozen --engine native test/tutorial_tests.blood` to replay both restarts. Trace the [tutorial](test/tutorial_tests.blood) through the [action](app/actions/profiles.blood), [decision model](app/data/decision.blood) and [matching migration](database/changes/002_matching.blood).
 
 ### Use SQLite
 
@@ -135,7 +135,7 @@ like Mira from Sol's profile. The match appears after the second like.
 Watch Mira's conversation with Sol and send a greeting from Sol's browser.
 Blocking closes the conversation for both readers on their next check.
 
-The [reader](app/models/demo_events.blood) checks the cookie, character,
+The [reader](app/data/demo_events.blood) checks the cookie, character,
 room and current generation before displaying committed matches and notes.
 Switching characters, changing modes, resetting or pausing shared play ends
 the affected watches with a 404. Open the ordinary page again to start a
@@ -161,20 +161,20 @@ pause sharing and review reported greetings. Keep this exercise on loopback.
 
 ## How it works
 
-* [Migration 001](db/migrate/001_members.blood) defines fixture version 1, seed 1. It fixes
+* [Migration 001](database/changes/001_members.blood) defines fixture version 1, seed 1. It fixes
   Mira (11), Sol (22) and Ren (33) in that order. There are no initial decisions,
-  matches or messages. The [replay test](test/fixtures/cast_tests.blood) uses
+  matches or messages. The [replay test](test/sample_data/cast_tests.blood) uses
   Unix second 1735689600 and checks two independently prepared files.
-* [Migration 002](db/migrate/002_matching.blood) keys decisions by room, actor
+* [Migration 002](database/changes/002_matching.blood) keys decisions by room, actor
   and target. A match uses one canonical pair with the lower member ID first.
 * [Routes](config/routes.blood) dispatch ordinary HTML forms to the
-  [controller](app/controllers/profiles.blood). A write transaction starts before
-  [checking reciprocity](app/models/decision.blood). Both likes cannot miss one
+  [action](app/actions/profiles.blood). A write transaction starts before
+  [checking reciprocity](app/data/decision.blood). Both likes cannot miss one
   another. The second like and match commit together. Resubmitting that decision
   looks up the same match.
-* [Message access](app/models/message.blood) checks an unblocked match on reads
+* [Message access](app/data/message.blood) checks an unblocked match on reads
   and writes. A send token prevents duplicate notes after retries.
-* [Views](app/views/profiles.blood) render the portraits and forms on the server.
+* [Pages](app/pages/profiles.blood) render the portraits and forms on the server.
   The [stylesheet](public/assets/vamp.css) includes touch scrolling and keyboard
   focus indicators. The demo needs no scripts or third-party assets.
 
@@ -196,7 +196,7 @@ is separate from the concurrent like tests.
 blood test --engine native --slot hc-a01 test/a01_tests.blood
 ```
 
-Each run prepares a new temporary SQLite file twice. The [Blood client](test/fixtures/requests_tests.blood)
+Each run prepares a new temporary SQLite file twice. The [Blood client](test/sample_data/requests_tests.blood)
 uses the in-process HTTP handler, reads the rendered forms, follows redirects
 and keeps two independent cookies. It reopens the file, compares the pages
 with SQL reads and submits reset only in that temporary database. The test

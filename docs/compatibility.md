@@ -11,7 +11,7 @@ Each server starts with fixture F03, version 1, seed 1. Its fictional adults are
 | MySQL 8.4 | [Comparison executable](../MYSQL.md), `mysql:PATH` | Local Unix socket and one database worker per process |
 | MongoDB 8.0 | [Private HTTP demo](../mongodb/README.md#run-the-private-http-demo), `mongo:PORT` | Local single-member replica with snapshot transactions |
 
-The SQL and MongoDB builds use the same [discovery](../app/views/profiles.blood) and [conversation](../app/views/matches.blood) templates. SQL commands refuse `mongo:` targets. The MongoDB executable requires an explicit port and checks the replica configuration. The [shared operator controls](../PLAYGROUND.md) apply to SQL servers. Jobs and tasks require SQLite.
+The SQL and MongoDB builds use the same [discovery](../app/pages/profiles.blood) and [conversation](../app/pages/matches.blood) templates. SQL commands refuse `mongo:` targets. The MongoDB executable requires an explicit port and checks the replica configuration. The [shared operator controls](../PLAYGROUND.md) apply to SQL servers. Jobs and tasks require SQLite.
 
 The [MongoDB form tests](../mongodb/http/test/http_tests.blood) check the discovery order, reciprocal likes, one match, simultaneous retries of one note, actor changes, an outsider with a valid form token, blocking, reset and separate cookies. The [test-only race executable](../mongodb/README.md#test-two-writers) enables three isolated guest seats in a separate database. It lacks shared moderation, reporting and recurring shared resets. Both MongoDB executables provide a direct stored-state check after the corresponding restart journey.
 

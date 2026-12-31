@@ -1,5 +1,5 @@
 Workspace {
-    members: [".", "vendor/vamp_mongodb", "vendor/vamp_web", "vendor/vamp_server"]
+    members: [".", "vendor/vamp_mongodb", "framework/vamp_web", "framework/vamp_server"]
     toolchain: "0.0.24"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] },

@@ -20,7 +20,7 @@ keep the app, database and moderator controls on loopback.
 | Live reader | VampiricHQ/web `025a6d850575a88abae239790e97b05513556815` |
 | vamp_hemocortex | `140121bbd1ef667fa0e21f6da6fe627b0b3d103d` |
 | Hemocortex engine, client and server | `e68344cb275d5faeff741c2b19ef74a5cbe32e75` |
-| Fangmates schema | [Migration registry](../db/migrations.blood) through 004, including the reset ledger |
+| Fangmates schema | [Migration registry](../database/migrations.blood) through 004, including the reset ledger |
 | Frozen package.lock SHA-256 | `f62814aa1a02df184a3b851eedd2066544f3cff85bad042026048ac98b5ec5d8` |
 
 Build from the pinned app checkout. The Vampiric packaging step enables
