@@ -1,0 +1,11 @@
+namespace fangmates_mongo
+
+pub fn install_indexes() needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    vamp_mongodb.Session.index("members", "profile", [.{field: "id"}], true)?
+    vamp_mongodb.Session.index("members", "name", [.{field: "name"}], true)?
+    vamp_mongodb.Session.index("pairs", "canonical", [.{field: "room_id"}, .{field: "lo"}, .{field: "hi"}], true)?
+    vamp_mongodb.Session.index("pairs", "by_high", [.{field: "room_id"}, .{field: "hi"}, .{field: "lo"}], false)?
+    vamp_mongodb.Session.index("messages", "nonce", [.{field: "room_id"}, .{field: "author"}, .{field: "nonce"}], true)?
+    vamp_mongodb.Session.index("messages", "letters",
+        [.{field: "room_id"}, .{field: "lo"}, .{field: "hi"}, .{field: "id"}], true)?
+}
