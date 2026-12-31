@@ -100,7 +100,8 @@ priv fn live_chat(v: Visitor, other: i64, cast: [Profile], messages: [Letter]) -
         """
 }
 
-priv fn live_layout(v: Visitor, cast: [Profile], path: str, content: html.Html) -> html.Html {
+priv fn live_layout(v: Visitor, cast: [Profile], path: str, content: html.Html) -> html.Html needs { vamp_web.AssetUrls } {
+    let css = html.Url.parse_local(vamp_web.stylesheet_url()) ?? return html.Html.empty()
     let mode = if v.playing == 1 { "Shared playground" } else { "Private sandbox" }
     let back = html.Url.parse_local(path) ?? return html""
     let refresh = html.Url.parse_local("$path?live=1") ?? return html""
@@ -110,7 +111,7 @@ priv fn live_layout(v: Visitor, cast: [Profile], path: str, content: html.Html) 
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1">
           <title>Fangmates · Live</title>
-          <link rel="stylesheet" href="/assets/vamp.css">
+          <link rel="stylesheet" href="$css">
         </head>
         <body>
           <header>

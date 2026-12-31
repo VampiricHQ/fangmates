@@ -48,11 +48,14 @@ priv fn response(req: http.Request, config: AppConfig)
     let action = config.endpoints[id-1].action
     if action == "up" { return http.Response.empty(200) }
     if action == "ready" { return http.Response.empty(if ready() ?? false { 200 } else { 503 }) }
-    if action == "asset" { return vamp_server.asset_response(config.assets, req.param(0) ?? "") }
+    if action == "asset" { return vamp_server.asset_request(config.assets, req.param(0) ?? "", req) }
     if action == "stylesheet" {
         return http.Response.text(200, config.assets.stylesheet.clone()).with_header("Content-Type", "text/css; charset=utf-8")
     }
-    dating_action(req, config.host, action, config.shared)
+    let result = provide { vamp_web.AssetUrls.From(config.assets.manifest) } {
+        dating_action(req, config.host, action, config.shared)
+    }
+    result
         .with_header("Cache-Control", "no-store")
         .with_header("X-Frame-Options", "DENY")
         .with_header("Referrer-Policy", "no-referrer")

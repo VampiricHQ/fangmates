@@ -5,7 +5,7 @@ priv const LIVE_MATCHES: bool = true
 // Keep live requests out of arrive and maintenance. An expired watch can
 // neither allocate a replacement visitor nor advance the room generation.
 priv fn live_matches(req: http.Request, action: str, key: str, now: i64, config: AppConfig)
-    -> http.Response needs { sql.Db } {
+    -> http.Response needs { sql.Db, vamp_web.AssetUrls } {
     if !LIVE_MATCHES || key.is_empty() || (action != "matches" && action != "conversation") {
         return vamp_live.closed()
     }
@@ -26,7 +26,7 @@ priv fn live_matches(req: http.Request, action: str, key: str, now: i64, config:
 }
 
 priv fn live_projection(req: http.Request, action: str, key: str, now: i64, shared: bool)
-    -> http.Response needs { sql.Db } fails { sql.Error } {
+    -> http.Response needs { sql.Db, vamp_web.AssetUrls } fails { sql.Error } {
     let v = lookup(key, now)? ?? fail sql.Error.NotFound
     let room = current_room(v)
     let actor = current_member(v)
