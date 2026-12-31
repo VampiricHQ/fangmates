@@ -33,7 +33,7 @@ priv fn partners(room: i64, actor: i64, members: [Profile]) -> Vec<Profile>
 }
 
 priv fn show_page(v: Visitor, action: str, req: http.Request, shared: bool)
-    -> http.Response needs { vamp_mongodb.Session, std.sys.Random } fails { vamp_mongodb.Error } {
+    -> http.Response needs { vamp_mongodb.Session, std.sys.Random, vamp_web.AssetUrls } fails { vamp_mongodb.Error } {
     let members = profiles()?
     let cycle = DemoCycle { generation: v.generation, deadline: v.deadline }
     if !shared && v.playing == 1 { return http.Response.html(200, leave_page(v, members, cycle)) }
@@ -124,7 +124,8 @@ priv fn change(req: http.Request, mut v: Visitor, action: str, now: i64, shared:
 }
 
 priv fn request_once(req: http.Request, action: str, key: str, token: str, now: i64, shared: bool)
-    -> http.Response needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Random } fails { vamp_mongodb.Error } {
+    -> http.Response needs { vamp_web.AssetUrls, vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Random }
+    fails { vamp_mongodb.Error } {
     provide { vamp_mongodb.Checkout(true) } {
         let response = if req.method() == .Post {
             let visitor = lookup(key, now)? ?? return http.Response.status(403)
@@ -149,7 +150,7 @@ priv fn request_once(req: http.Request, action: str, key: str, token: str, now: 
 }
 
 priv fn dating_action(req: http.Request, host: str, action: str, shared: bool)
-    -> http.Response needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Clock, std.sys.Random } {
+    -> http.Response needs { vamp_web.AssetUrls, vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Clock, std.sys.Random } {
     let input = vamp_server.session_input(req, host, false) ?? return http.Response.status(403)
     let key = session_key(input.cookie)
     let token = if req.method() == .Post {

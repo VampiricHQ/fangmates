@@ -118,8 +118,8 @@ priv fn stage_benchmark(dir: str) needs { std.sys.Fs } fails { std.sys.IoError }
     patch("$dir/requests.blood", "let row = slot(room, actor, target)? ?? fail vamp_mongodb.Error.Document",
         "let row = review_pair(room, actor, target)?")?
     patch("$dir/requests.blood", "let visitor = arrive(key, now)?", "let visitor = lookup(key, now)? ?? return http.Response.status(403)")?
-    patch("$dir/requests.blood", "needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Random } fails",
-        "needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Random, std.sys.Clock, Meter } fails")?
+    patch("$dir/requests.blood", "vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Random }",
+        "vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Random, std.sys.Clock, Meter }")?
     patch("$dir/requests.blood", "vamp_mongodb.Checkout(true) }", "vamp_mongodb.Checkout(true), TimedSession }")?
     patch("$dir/requests.blood", "std.sys.Clock, std.sys.Random } {", "std.sys.Clock, std.sys.Random, Meter } {")?
 }

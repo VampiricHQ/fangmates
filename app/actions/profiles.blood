@@ -22,7 +22,7 @@ priv fn form_fields(req: http.Request, expected: [str]) -> Vec<str> fails { sql.
 }
 
 priv fn dating_action(req: http.Request, config: AppConfig, action: str)
-    -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random } {
+    -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random, vamp_web.AssetUrls } {
     let input = vamp_server.session_input(req, config.host, false) ?? return http.Response.status(403)
     let key = session_key(input.cookie)
     let now = std.time.wall_ns() / 1_000_000_000
@@ -120,7 +120,7 @@ priv fn change(req: http.Request, v: Visitor, action: str, shared: bool, now: i6
 }
 
 priv fn show_page(v: Visitor, action: str, req: http.Request, shared: bool)
-    -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    -> http.Response needs { sql.Db, std.sys.Random, vamp_web.AssetUrls } fails { sql.Error } {
     let cast = profiles()?
     let cycle = demo_cycle(current_room(v))?
     if !shared && v.playing == 1 {

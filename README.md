@@ -178,6 +178,24 @@ pause sharing and review reported greetings. Keep this exercise on loopback.
   The [stylesheet](public/assets/vamp.css) includes touch scrolling and keyboard
   focus indicators. The demo needs no scripts or third-party assets.
 
+## Package the stylesheet
+
+With Vamp CLI and Web 0.0.18, run `vamp build --release` from this
+checkout. The [encoding settings](app/assets/encodings.json) request a
+gzip copy of the [stylesheet](public/assets/vamp.css) when it saves space.
+Serve the binary from its release directory so it finds the manifest.
+Normal and live pages share one fingerprinted CSS URL. The server picks
+the representation from `Accept-Encoding`. Personal pages keep their
+existing cache policy. A direct Blood build without an asset manifest
+still uses `/assets/vamp.css`.
+
+In a local release with two server workers, the stylesheet body was
+9,728 bytes with identity encoding and 3,029 bytes with gzip. Both
+decoded to the checked-in CSS. These sizes exclude HTTP headers.
+
+Run `vamp test test/asset_encoding_tests.blood` to check both representations,
+cache validation and stylesheet links.
+
 ## Reproduce fixture 1
 
 The [A01 test](test/a01_tests.blood) runs seed 1 twice with a UTC clock starting

@@ -48,7 +48,7 @@ priv layer TimedSession: vamp_mongodb.Session needs { vamp_mongodb.Session, Mete
 }
 
 priv fn trial_action(req: http.Request, host: str, action: str)
-    -> http.Response needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Clock, std.sys.Random } {
+    -> http.Response needs { vamp_web.AssetUrls, vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Clock, std.sys.Random } {
     if action != "discover" && action != "matches" && action != "conversation" &&
         action != "decide" && action != "send" && action != "block" { return http.Response.status(404) }
     let count = std.sync.Atomic.new<u64>(0)
@@ -58,7 +58,7 @@ priv fn trial_action(req: http.Request, host: str, action: str)
 
 priv fn measured_action(req: http.Request, host: str, action: str,
                         count: std.sync.Atomic<u64>, elapsed: std.sync.Atomic<u64>)
-    -> http.Response needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Clock, std.sys.Random } {
+    -> http.Response needs { vamp_web.AssetUrls, vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Clock, std.sys.Random } {
     let response = provide { Measure(count, elapsed) } { dating_action(req, host, action, false) }
     response.with_header("X-Bench-Calls", "${count.load(.SeqCst)}")
         .with_header("X-Bench-Ns", "${elapsed.load(.SeqCst)}")
