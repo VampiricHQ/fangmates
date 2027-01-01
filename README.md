@@ -180,7 +180,7 @@ pause sharing and review reported greetings. Keep this exercise on loopback.
 
 ## Package the stylesheet
 
-With Vamp CLI and Web 0.0.18, run `vamp build --release` from this
+With Vamp CLI and Web 0.0.19, run `vamp build --release` from this
 checkout. The [encoding settings](app/assets/encodings.json) request a
 gzip copy of the [stylesheet](public/assets/vamp.css) when it saves space.
 Serve the binary from its release directory so it finds the manifest.
